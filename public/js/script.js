@@ -94,7 +94,7 @@
       try { if (nav.sendBeacon(endpoint, new Blob([json], { type: 'text/plain' }))) return; } catch (e) {}
     }
     try {
-      fetch(endpoint, { method: 'POST', body: json, keepalive: true, credentials: 'omit', headers: { 'Content-Type': 'text/plain' } })
+      return fetch(endpoint, { method: 'POST', body: json, keepalive: true, credentials: 'omit', headers: { 'Content-Type': 'text/plain' } })
         .then(remember).catch(noop);
     } catch (e) {}
   }
@@ -117,20 +117,24 @@
     if (d.visibilityState === 'visible') visibleSince = Date.now();
     else flushTime(true);
   });
-  w.addEventListener('pagehide', function () { flushTime(true); });
+  w.addEventListener('pagehide', function () { flushTime(true); flushGoals(true); });
   setInterval(function () {
     if (d.visibilityState === 'visible' && pings < 30) { pings++; flushTime(false); }
   }, 60000);
 
   // ---- pageviews (including single-page-app navigation)
-  var lastPage = null, firstView = true;
+  var lastPage = null, firstView = true, inflight = null, held = [];
   function pageview() {
     var page = loc.pathname + loc.search;
     if (page === lastPage) return;
     if (lastPage !== null) flushTime(false);
     lastPage = page;
     pings = 0;
-    send('pageview', { r: firstView ? d.referrer : '' });
+    // Goals sent while this pageview is on its way wait for it (see goal()).
+    var sent = (inflight = send('pageview', { r: firstView ? d.referrer : '' }));
+    // A slow or stuck request holds goals 3 s at most.
+    function release() { if (inflight === sent) { inflight = null; flushGoals(false); } }
+    if (sent) { sent.then(release); setTimeout(release, 3000); }
     firstView = false;
   }
   var hist = w.history;
@@ -151,9 +155,21 @@
   });
 
   // ---- goals, outbound links, Dodo / Stripe checkout links
+  // Events are timed when the server receives them. A goal sent on page load (or right after an
+  // app navigation, before the deferred pageview) would race its pageview and land first, so the
+  // journey reads goal-then-view and a "page, then goal" funnel misses the visitor. So the page's
+  // pageview goes first, and goals wait until the server has stored it. Leaving the page sends any
+  // waiting goals at once by beacon, so none is lost.
   function goal(name, props) {
     if (!name) return;
-    send('goal', { n: String(name).slice(0, 64), p: props || undefined }, true);
+    pageview();
+    held.push({ n: String(name).slice(0, 64), p: props || undefined, u: cleanUrl(loc.href) });
+    if (!inflight) flushGoals(true);
+  }
+  function flushGoals(beacon) {
+    var list = held;
+    held = [];
+    for (var i = 0; i < list.length; i++) send('goal', list[i], beacon);
   }
   function attribution() {
     var id = ids();
