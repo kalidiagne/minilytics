@@ -4,7 +4,7 @@ import { ipBucket, siteOwnerActive } from './auth';
 import { getSite, type AppEnv, type Site } from './env';
 import { cookielessIds } from './cookieless';
 import { clientIp, isOwnerVisit } from './owner';
-import { isDatacenter } from './lib/networks';
+import { isDatacenter, isScanner } from './lib/networks';
 import { isBot, parseUA } from './lib/ua';
 import { FLAG_BURST_SQL } from './stats';
 import { creditedSessionSql, dodoProductOfLink, learnDodoProducts } from './payments';
@@ -114,11 +114,14 @@ function isProxied(c: Context<AppEnv>): boolean {
   return !!forwarded && forwarded !== c.req.header('cf-connecting-ip');
 }
 
-/** People rarely browse from cloud and hosting networks; scrapers and headless browsers usually do. */
-function botReason(c: Context<AppEnv>): 'datacenter' | null {
+/** Why a session looks like a bot when it arrives (see migrations/0011_session_bot.sql and 0012_meta_scanners.sql). */
+type BotReason = 'datacenter' | 'scanner' | null;
+
+/** People rarely browse from cloud and hosting networks; scrapers, headless browsers and link scanners usually do. */
+function botReason(c: Context<AppEnv>): BotReason {
   if (isProxied(c)) return null;
-  const cf = (c.req.raw as { cf?: IncomingRequestCfProperties }).cf;
-  return isDatacenter(cf?.asn as number | undefined) ? 'datacenter' : null;
+  const asn = (c.req.raw as { cf?: IncomingRequestCfProperties }).cf?.asn as number | undefined;
+  return isScanner(asn) ? 'scanner' : isDatacenter(asn) ? 'datacenter' : null;
 }
 
 export interface Geo {
@@ -175,7 +178,7 @@ export async function ingest(
   ua: string,
   geo: Geo,
   now: number,
-  bot: 'datacenter' | null = null,
+  bot: BotReason = null,
 ) {
   const path = normalizePath(url.pathname);
   const { t, vid, sid } = body;
@@ -307,7 +310,7 @@ function newSession(
   ua: string,
   geo: Geo,
   now: number,
-  bot: 'datacenter' | null,
+  bot: BotReason,
 ): D1PreparedStatement[] {
   let referrer: string | null = null;
   let referrerDomain: string | null = null;

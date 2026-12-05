@@ -30,3 +30,16 @@ const DATACENTER_ASNS = new Set([
 export function isDatacenter(asn: number | undefined): boolean {
   return !!asn && DATACENTER_ASNS.has(asn);
 }
+
+/**
+ * Networks whose visits are link scanners, never people: Meta (Facebook, Instagram, Threads) opens every link posted
+ * there from its data centers and runs the page's JavaScript, so its visits fire page-load goals. Meta's own offices
+ * browse from the same network; that loss is small next to the scanners.
+ */
+const SCANNER_ASNS = new Set([
+  32934, // Meta
+]);
+
+export function isScanner(asn: number | undefined): boolean {
+  return !!asn && SCANNER_ASNS.has(asn);
+}
