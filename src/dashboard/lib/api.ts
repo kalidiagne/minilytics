@@ -67,7 +67,7 @@ export interface Overview {
   previous: Kpis;
   online: number;
   series: { bucket: string; visitors: number; pageviews: number; revenue: number; payments: number; bots: number }[];
-  bots: { visitors: number; burst: number; datacenter: number; pages: { label: string | null; n: number }[] };
+  bots: { visitors: number; burst: number; datacenter: number; scanner: number; pages: { label: string | null; n: number }[] };
   /** Any payment ever recorded for the site, in any period. */
   hasPayments?: boolean;
 }

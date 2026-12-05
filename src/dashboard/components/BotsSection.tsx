@@ -31,9 +31,10 @@ export function BotsSection({ bots }: { bots: Overview['bots'] | undefined }) {
         (!filtered ? (
           <p className="rounded-xl bg-stone-50 px-4 py-3 text-sm text-stone-600">No bot visits filtered in this period.</p>
         ) : (
-          <div className="grid gap-4 sm:grid-cols-3">
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <Stat label="Burst" value={bots!.burst} note="Blank one-page visits arriving 3+ a minute" />
             <Stat label="Datacenter" value={bots!.datacenter} note="Cloud networks, under 10s and no goal" />
+            <Stat label="Link scanners" value={bots!.scanner} note="Meta checking links posted on Facebook, Instagram, Threads" />
             <div className="min-w-0 rounded-xl border border-stone-100 p-4">
               <div className="text-sm text-stone-500">Pages they landed on</div>
               <ul className="mt-1 space-y-0.5 text-sm">

@@ -177,6 +177,7 @@ export function Dashboard({ siteId }: { siteId: string }) {
                 { label: 'Channel', dim: 'channel', filter: 'channel' },
                 { label: 'Referrer', dim: 'source', filter: 'source' },
                 { label: 'Campaign', dim: 'campaign', filter: 'utm_campaign' },
+                { label: 'Ref', dim: 'ref', filter: 'ref' },
                 { label: 'Keyword', dim: 'keyword', filter: 'utm_term' },
               ]}
             />
