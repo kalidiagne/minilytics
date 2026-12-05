@@ -114,7 +114,7 @@ function isProxied(c: Context<AppEnv>): boolean {
   return !!forwarded && forwarded !== c.req.header('cf-connecting-ip');
 }
 
-/** Why a session looks like a bot when it arrives (see migrations/0011_session_bot.sql and 0012_meta_scanners.sql). */
+/** Why a session looks like a bot when it arrives (see migrations/0011_session_bot.sql and scripts/backfill-meta-scanners.sql). */
 type BotReason = 'datacenter' | 'scanner' | null;
 
 /** People rarely browse from cloud and hosting networks; scrapers, headless browsers and link scanners usually do. */

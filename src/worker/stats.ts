@@ -83,7 +83,7 @@ export const FLAG_BURST_SQL = `UPDATE sessions SET bot = 'burst'
 /** Engaged time (ms) after which a datacenter visit counts as a person, e.g. someone on a VPN hosted in a cloud. */
 export const DATACENTER_ENGAGED_MS = 10_000;
 
-/** Leaves out likely bots (see migrations/0011_session_bot.sql and 0012_meta_scanners.sql): a burst session while it
+/** Leaves out likely bots (see migrations/0011_session_bot.sql and scripts/backfill-meta-scanners.sql): a burst session while it
  * stays blank, a datacenter session unless it completed a goal or stayed engaged for 10s+, and every scanner session. */
 export const notBot = (a = 's') =>
   `(${a}.bot IS NULL OR (${a}.bot = 'burst' AND NOT (${BLANK(a)})) OR (${a}.bot = 'datacenter' AND (${a}.goals > 0 OR ${a}.duration >= ${DATACENTER_ENGAGED_MS})))`;

@@ -6,6 +6,8 @@ import { notBot } from '../src/worker/stats';
 
 it('treats Meta as a link scanner, not a datacenter', () => {
   expect(isScanner(32934)).toBe(true);
+  // botReason checks scanners first, but a network in both lists would still be a mistake: datacenter visits with a
+  // goal count as people, scanner visits never do.
   expect(isDatacenter(32934)).toBe(false);
   expect(isScanner(16509)).toBe(false);
   expect(isScanner(undefined)).toBe(false);
@@ -24,8 +26,9 @@ it('backfills Meta scanner visits and never counts them, goals or not', () => {
   add('google', 'Altoona', 'Google', null); // not from a Meta app
   add('milan', 'Milan', 'Facebook', 'fb-q-1129'); // a person who tapped a post
   add('dc', 'Prineville', 'Facebook', null, 0, 0, 'datacenter'); // already flagged: left as is
-  db.exec(readFileSync('migrations/0012_meta_scanners.sql', 'utf8'));
+  add('burst', 'Clonee', 'Facebook', null, 0, 1, 'burst'); // a burst that fired a goal: counted until the backfill
+  db.exec(readFileSync('scripts/backfill-meta-scanners.sql', 'utf8'));
   const ids = (sql: string) => db.prepare(sql).all().map((r) => r.id);
-  expect(ids(`SELECT id FROM sessions WHERE bot = 'scanner' ORDER BY id`)).toEqual(['fb', 'threads']);
+  expect(ids(`SELECT id FROM sessions WHERE bot = 'scanner' ORDER BY id`)).toEqual(['burst', 'fb', 'threads']);
   expect(ids(`SELECT id FROM sessions s WHERE ${notBot()} ORDER BY id`)).toEqual(['google', 'milan', 'reader']);
 });
