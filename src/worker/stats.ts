@@ -83,8 +83,8 @@ export const FLAG_BURST_SQL = `UPDATE sessions SET bot = 'burst'
 /** Engaged time (ms) after which a datacenter visit counts as a person, e.g. someone on a VPN hosted in a cloud. */
 export const DATACENTER_ENGAGED_MS = 10_000;
 
-/** Leaves out likely bots (see migrations/0011_session_bot.sql and scripts/backfill-meta-scanners.sql): a burst session while it
- * stays blank, a datacenter session unless it completed a goal or stayed engaged for 10s+, and every scanner session. */
+/** Leaves out likely bots (see migrations/0011_session_bot.sql and the scripts/backfill-*.sql files): a burst session while it
+ * stays blank, a datacenter session unless it completed a goal or stayed engaged for 10s+, and every scanner or headless session. */
 export const notBot = (a = 's') =>
   `(${a}.bot IS NULL OR (${a}.bot = 'burst' AND NOT (${BLANK(a)})) OR (${a}.bot = 'datacenter' AND (${a}.goals > 0 OR ${a}.duration >= ${DATACENTER_ENGAGED_MS})))`;
 const EVENT_SESSION = `JOIN sessions s ON s.site_id = e.site_id AND s.id = e.session_id`;
@@ -237,10 +237,11 @@ export async function overview(ctx: Ctx) {
     series,
     bots: {
       // ponytail: sum of per-reason distinct counts; a visitor flagged for two reasons counts twice.
-      visitors: (reasons.burst ?? 0) + (reasons.datacenter ?? 0) + (reasons.scanner ?? 0),
+      visitors: (reasons.burst ?? 0) + (reasons.datacenter ?? 0) + (reasons.scanner ?? 0) + (reasons.headless ?? 0),
       burst: reasons.burst ?? 0,
       datacenter: reasons.datacenter ?? 0,
       scanner: reasons.scanner ?? 0,
+      headless: reasons.headless ?? 0,
       pages: (bp.results as any[]).map((r) => ({ label: r.label as string | null, n: r.n as number })),
     },
   };
