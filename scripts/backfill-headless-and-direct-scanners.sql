@@ -15,7 +15,7 @@
 --   npx wrangler d1 execute minilytics --remote --file scripts/backfill-headless-and-direct-scanners.sql
 -- Backup taken before the 6 Dec run: ../minilytics-backups/overview-20261206-0120.sql
 -- Undo: UPDATE sessions SET bot = NULL WHERE site_id = '4b340r272831471s' AND bot = 'headless';
---       and for (1), the same with bot = 'scanner' AND started_at < 1796515200000 AND referrer IS NULL.
+--       (1) can't be told apart from scanners ingest flagged on 5 Dec by a WHERE clause: restore those 11 from the backup.
 UPDATE sessions SET bot = 'scanner'
 WHERE site_id = '4b340r272831471s' AND bot IS NULL
   AND duration < 10000 AND pageviews <= 1 AND referrer IS NULL
