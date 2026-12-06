@@ -75,7 +75,7 @@ export function OverviewCard({ data, onLive }: { data: Overview | null; onLive: 
                 <button
                   className={`-ml-1.5 mt-1.5 flex items-center gap-1.5 whitespace-nowrap rounded-lg px-1.5 py-0.5 text-xs text-stone-500 hover:bg-stone-100 ${showBots ? 'bg-stone-100' : ''}`}
                   onClick={() => setShowBots(!showBots)}
-                  title={`${bots.burst} burst · ${bots.datacenter} datacenter · ${bots.scanner} link scanners. Never counted in visitors, goals or revenue.`}
+                  title={`${bots.burst} burst · ${bots.datacenter} datacenter · ${bots.scanner} link scanners · ${bots.headless} headless. Never counted in visitors, goals or revenue.`}
                 >
                   <BotIcon />+{fmtNumber(bots.visitors)} bots filtered
                   <span className="text-stone-400">{showBots ? 'Hide' : 'Show'}</span>
