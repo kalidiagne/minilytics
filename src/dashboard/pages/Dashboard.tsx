@@ -73,7 +73,7 @@ export function Dashboard({ siteId }: { siteId: string }) {
       root.style.overflowAnchor = '';
     };
   }, [hasSite]);
-  const { data: overview, loading } = useApi<Overview>(site ? `/api/sites/${siteId}/overview?${qs(q)}` : null, reloadKey);
+  const { data: overview, loading, error: overviewError } = useApi<Overview>(site ? `/api/sites/${siteId}/overview?${qs(q)}` : null, reloadKey);
 
   const addFilter = useCallback((key: string, value: string) => update({ filters: { ...q.filters, [key]: value } }), [q.filters, update]);
   const addFilters = useCallback((more: Record<string, string>) => update({ filters: { ...q.filters, ...more } }), [q.filters, update]);
@@ -222,7 +222,7 @@ export function Dashboard({ siteId }: { siteId: string }) {
         </Group>
 
         <Group title="Not people">
-          <BotsSection key={site.id} bots={overview?.bots} />
+          <BotsSection key={site.id} bots={overview?.bots} ready={!!overview || !!overviewError} />
         </Group>
 
         <p className="mt-8 text-center text-xs text-stone-500">

@@ -1,16 +1,27 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Overview } from '../lib/api';
 import { fmtNumber } from '../lib/format';
 import { BotAnalytics } from './BotAnalytics';
 
 /** Everything that isn't a person, in one place: sessions left out of the visitor numbers, and crawler requests. */
-export function BotsSection({ bots }: { bots: Overview['bots'] | undefined }) {
+export function BotsSection({ bots, ready }: { bots: Overview['bots'] | undefined; ready: boolean }) {
   const [tab, setTab] = useState<'filtered' | 'crawlers' | null>(null);
   const filtered = bots?.visitors ?? 0;
   const active = tab ?? (filtered ? 'filtered' : 'crawlers');
+  // The crawler panel is the heaviest query on the page: wait until the overview has picked the tab (or failed),
+  // and until the section is near the screen, before loading it.
+  const ref = useRef<HTMLElement>(null);
+  const [seen, setSeen] = useState(false);
+  useEffect(() => {
+    if (seen || !ref.current) return;
+    if (typeof IntersectionObserver === 'undefined') return setSeen(true);
+    const io = new IntersectionObserver((entries) => entries.some((e) => e.isIntersecting) && setSeen(true), { rootMargin: '400px' });
+    io.observe(ref.current);
+    return () => io.disconnect();
+  }, [seen]);
 
   return (
-    <section className="card p-4 sm:px-5" aria-label="Bots">
+    <section ref={ref} className="card p-4 sm:px-5" aria-label="Bots">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3">
           <h3 className="font-semibold">Bots</h3>
@@ -26,7 +37,8 @@ export function BotsSection({ bots }: { bots: Overview['bots'] | undefined }) {
         <span className="text-sm text-stone-500">Never counted in visitors, goals or revenue</span>
       </div>
 
-      {active === 'crawlers' && <BotAnalytics embedded />}
+      {active === 'crawlers' &&
+        (ready && seen ? <BotAnalytics embedded /> : <p role="status" className="p-12 text-center text-sm text-stone-500">Loading crawler traffic…</p>)}
       {active === 'filtered' &&
         (!filtered ? (
           <p className="rounded-xl bg-stone-50 px-4 py-3 text-sm text-stone-600">No bot visits filtered in this period.</p>
