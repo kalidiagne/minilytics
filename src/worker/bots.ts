@@ -146,3 +146,29 @@ export async function botStats(c: Context<AppEnv>) {
   if (cache) c.executionCtx.waitUntil(cache.put(key, new Response(body, { headers: { 'content-type': 'application/json', 'cache-control': `max-age=${BOT_CACHE_S}` } })));
   return new Response(body, { headers: { 'content-type': 'application/json', 'cache-control': 'private, no-store', 'x-cache': 'MISS' } });
 }
+
+/** Raw crawler requests are kept this long. The rollups (bot_slots, bot_page_slots) are kept, so charts and totals for older
+ * ranges still work; only the "recent requests" list and scripts/rebuild-bot-rollups.sql read raw rows. */
+export const BOT_RAW_RETENTION_MS = 90 * 86_400_000;
+const PRUNE_BATCH = 5000;
+/** Per site per run, so one cron invocation stays short; a large backlog clears over a few days. */
+const PRUNE_MAX_BATCHES = 40;
+
+/** Delete raw bot_requests older than the retention window, site by site so each delete uses the (site_id, ts) index.
+ * Runs from the daily cron. Returns how many rows were deleted. */
+export async function pruneBotRequests(db: D1Database, now = Date.now()): Promise<number> {
+  const cutoff = now - BOT_RAW_RETENTION_MS;
+  const sites = (await db.prepare('SELECT id FROM sites').all<{ id: string }>()).results;
+  let deleted = 0;
+  for (const { id } of sites) {
+    for (let i = 0; i < PRUNE_MAX_BATCHES; i++) {
+      const r = await db
+        .prepare('DELETE FROM bot_requests WHERE id IN (SELECT id FROM bot_requests WHERE site_id = ? AND ts < ? LIMIT ?)')
+        .bind(id, cutoff, PRUNE_BATCH)
+        .run();
+      deleted += r.meta.changes ?? 0;
+      if ((r.meta.changes ?? 0) < PRUNE_BATCH) break;
+    }
+  }
+  return deleted;
+}
