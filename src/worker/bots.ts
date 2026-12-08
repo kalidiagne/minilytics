@@ -91,8 +91,13 @@ export async function botStats(c: Context<AppEnv>) {
 
   const range = resolveRange(c.req.query(), site.timezone, site.created_at);
   // Rollups hold slot starts: a slot is in range if it starts in it, so the first partial slot of a rolling range counts whole.
-  let where = 'site_id = ? AND slot >= ? AND slot < ?';
-  const params: (string | number)[] = [site.id, range.from - (range.from % BOT_SLOT_MS), range.to];
+  const baseParams: (string | number)[] = [site.id, range.from - (range.from % BOT_SLOT_MS), range.to];
+  // The crawler group (bot_group) and the bot/page picks (bot_names, page_paths) are kept apart: the page picker lists
+  // every page of the group, whatever is picked.
+  let groupSql = '';
+  const groupParams: string[] = [];
+  let pickSql = '';
+  const pickParams: string[] = [];
   let byPage = false;
   for (const [query, column] of [['bot_names', 'bot'], ['page_paths', 'path']] as const) {
     const raw = c.req.query(query);
@@ -102,10 +107,10 @@ export async function botStats(c: Context<AppEnv>) {
     if (!Array.isArray(values) || values.length > 100 || values.some(v => typeof v !== 'string' || v.length > 500))
       return c.json({ error: 'Invalid bot filters' }, 400);
     if (column === 'path') byPage = true;
-    if (!values.length) where += ' AND 0';
+    if (!values.length) pickSql += ' AND 0';
     else {
-      where += ` AND ${column} IN (SELECT value FROM json_each(?))`;
-      params.push(JSON.stringify(values));
+      pickSql += ` AND ${column} IN (SELECT value FROM json_each(?))`;
+      pickParams.push(JSON.stringify(values));
     }
   }
   const categories: Record<string, string[]> = {
@@ -114,35 +119,50 @@ export async function botStats(c: Context<AppEnv>) {
   const category = c.req.query('bot_group');
   if (category) {
     if (!Object.hasOwn(categories, category)) return c.json({ error: 'Invalid bot category' }, 400);
-    where += ` AND category IN (${categories[category].map(() => '?').join(',')})`;
-    params.push(...categories[category]);
+    groupSql = ` AND category IN (${categories[category].map(() => '?').join(',')})`;
+    groupParams.push(...categories[category]);
   }
-  const offset = tzOffset(site.timezone, range.to);
-  const bucket = bucketSql('slot', range.granularity, offset);
+  const base = 'site_id = ? AND slot >= ? AND slot < ?';
+  const where = base + groupSql + pickSql;
+  const params = [...baseParams, ...groupParams, ...pickParams];
   // Crawler-level numbers come from the small per-crawler rollup unless a page filter needs the per-page one.
   const counts = byPage ? 'bot_page_slots' : 'bot_slots';
   const db = c.env.DB;
-  const [total, bots, pages, recent, traffic, pageBots] = await db.batch([
-    db.prepare(`SELECT COALESCE(SUM(n), 0) AS requests, COUNT(DISTINCT bot) AS bots FROM ${counts} WHERE ${where}`).bind(...params),
-    db.prepare(`SELECT bot, category, SUM(n) AS requests FROM ${counts} WHERE ${where} GROUP BY bot, category ORDER BY requests DESC, bot LIMIT 100`).bind(...params),
-    db.prepare(`SELECT path, SUM(n) AS requests FROM bot_page_slots WHERE ${where} GROUP BY path ORDER BY requests DESC, path LIMIT 100`).bind(...params),
-    // Raw rows, but only from the newest 30 matching slots on: those hold at least 30 requests, so the index range stays short.
-    db.prepare(`SELECT ts, bot, category, hostname, path FROM bot_requests
-      WHERE ${where.replace('slot >= ? AND slot < ?', 'ts >= ? AND ts < ?')}
-        AND ts >= COALESCE((SELECT MIN(slot) FROM (SELECT slot FROM ${counts} WHERE ${where} ORDER BY slot DESC LIMIT 30)), 0)
-      ORDER BY ts DESC, id DESC LIMIT 30`).bind(site.id, range.from, ...params.slice(2), ...params),
-    db.prepare(`SELECT ${bucket} AS bucket, bot, category, SUM(n) AS requests FROM ${counts} WHERE ${where} GROUP BY bucket, bot, category ORDER BY bucket`).bind(...params),
-    db.prepare(`SELECT hostname, path, bot, category, SUM(n) AS requests FROM bot_page_slots WHERE ${where} GROUP BY hostname, path, bot, category ORDER BY requests DESC LIMIT 1000`).bind(...params),
-  ]);
-  // The page chart covers the top 100 pages, which the pages query above already found (same order and limit).
-  const top = (pages.results as { path: string }[]).map(p => p.path);
-  const pageTraffic = top.length
-    ? (await db.prepare(`SELECT ${bucket} AS bucket, path, SUM(n) AS requests FROM bot_page_slots
-        WHERE ${where} AND path IN (SELECT value FROM json_each(?)) GROUP BY bucket, path ORDER BY bucket`).bind(...params, JSON.stringify(top)).all()).results
-    : [];
-  const labels = bucketLabels(range, offset);
-  const body = JSON.stringify({ range, labels, pageTraffic, traffic: traffic.results, pageBots: pageBots.results,
-    total: total.results[0], bots: bots.results, pages: pages.results, recent: recent.results });
+  const totalSql = `SELECT COALESCE(SUM(n), 0) AS requests, COUNT(DISTINCT bot) AS bots FROM ${counts} WHERE ${where}`;
+  const botsSql = `SELECT bot, category, SUM(n) AS requests FROM ${counts} WHERE ${where} GROUP BY bot, category ORDER BY requests DESC, bot LIMIT 100`;
+
+  let body: string;
+  if (c.req.query('summary')) {
+    // Group counts and the crawler picker only: two reads of the small per-crawler rollup.
+    const [total, bots] = await db.batch([db.prepare(totalSql).bind(...params), db.prepare(botsSql).bind(...params)]);
+    body = JSON.stringify({ range, total: total.results[0], bots: bots.results });
+  } else {
+    const offset = tzOffset(site.timezone, range.to);
+    const bucket = bucketSql('slot', range.granularity, offset);
+    const pagesSql = (w: string) => `SELECT path, SUM(n) AS requests FROM bot_page_slots WHERE ${w} GROUP BY path ORDER BY requests DESC, path LIMIT 100`;
+    const [total, bots, pages, recent, traffic, groupPages] = await db.batch([
+      db.prepare(totalSql).bind(...params),
+      db.prepare(botsSql).bind(...params),
+      db.prepare(pagesSql(where)).bind(...params),
+      // Raw rows, but only from the newest 30 matching slots on: those hold at least 30 requests, so the index range stays short.
+      db.prepare(`SELECT ts, bot, category, hostname, path FROM bot_requests
+        WHERE site_id = ? AND ts >= ? AND ts < ?${groupSql}${pickSql}
+          AND ts >= COALESCE((SELECT MIN(slot) FROM (SELECT slot FROM ${counts} WHERE ${where} ORDER BY slot DESC LIMIT 30)), 0)
+        ORDER BY ts DESC, id DESC LIMIT 30`).bind(site.id, range.from, range.to, ...groupParams, ...pickParams, ...params),
+      db.prepare(`SELECT ${bucket} AS bucket, bot, category, SUM(n) AS requests FROM ${counts} WHERE ${where} GROUP BY bucket, bot, category ORDER BY bucket`).bind(...params),
+      // The page picker's list: the group's top pages, ignoring the picks. Without picks that is the pages query itself.
+      pickSql ? db.prepare(pagesSql(base + groupSql)).bind(...baseParams, ...groupParams) : db.prepare('SELECT 1 WHERE 0'),
+    ]);
+    // The page chart covers the top 100 pages, which the pages query above already found (same order and limit).
+    const top = (pages.results as { path: string }[]).map(p => p.path);
+    const pageTraffic = top.length
+      ? (await db.prepare(`SELECT ${bucket} AS bucket, path, SUM(n) AS requests FROM bot_page_slots
+          WHERE ${where} AND path IN (SELECT value FROM json_each(?)) GROUP BY bucket, path ORDER BY bucket`).bind(...params, JSON.stringify(top)).all()).results
+      : [];
+    body = JSON.stringify({ range, labels: bucketLabels(range, offset), pageTraffic, traffic: traffic.results,
+      total: total.results[0], bots: bots.results, pages: pages.results, pageOptions: pickSql ? groupPages.results : pages.results,
+      recent: recent.results });
+  }
   if (cache) c.executionCtx.waitUntil(cache.put(key, new Response(body, { headers: { 'content-type': 'application/json', 'cache-control': `max-age=${BOT_CACHE_S}` } })));
   return new Response(body, { headers: { 'content-type': 'application/json', 'cache-control': 'private, no-store', 'x-cache': 'MISS' } });
 }
