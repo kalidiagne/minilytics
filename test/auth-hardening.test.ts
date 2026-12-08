@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import app from '../src/worker/index';
+import { app } from '../src/worker/index';
 import { crossSiteRequest, ipBucket, secretProblem } from '../src/worker/auth';
 import type { Env } from '../src/worker/env';
 import { passwordsMatch, signToken } from '../src/worker/lib/crypto';

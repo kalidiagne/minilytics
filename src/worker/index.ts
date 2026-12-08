@@ -2,7 +2,7 @@ import { Hono, type Context, type Next } from 'hono';
 import { cors } from 'hono/cors';
 import { bodyLimit } from 'hono/body-limit';
 import { handleEvent } from './collect';
-import { forgetSite, type AppEnv, type Site } from './env';
+import { forgetSite, type AppEnv, type Env, type Site } from './env';
 import {
   clearSession,
   crossSiteRequest,
@@ -25,7 +25,7 @@ import { convertForeignPayments } from './fx';
 import { handleClearDatafastImport, handleImportBatch } from './importer';
 import { breakdown, customers, funnel, makeCtx, notBot, overview, realtime, sparklines, visitorProfile, visitors, type FunnelStep } from './stats';
 
-import { collectBot, botStats } from './bots';
+import { collectBot, botStats, pruneBotRequests } from './bots';
 
 const app = new Hono<AppEnv>();
 
@@ -408,4 +408,15 @@ app.all('*', async (c) => {
   return new Response(index.body, { status, headers });
 });
 
-export default app;
+export { app };
+
+export default {
+  fetch: app.fetch,
+  // Daily cron (wrangler.jsonc triggers): drop raw crawler requests past the retention window.
+  async scheduled(_event, env, ctx) {
+    ctx.waitUntil(
+      pruneBotRequests(env.DB).then((n) => console.log(`bot_requests retention: deleted ${n} rows`)),
+    );
+  },
+} satisfies ExportedHandler<Env>;
+

@@ -8,6 +8,8 @@
   "main": "src/worker/index.ts",
   "compatibility_date": "2025-09-01",
   "observability": { "enabled": true },
+  // Daily at 03:17 UTC: delete raw bot_requests older than 90 days (src/worker/bots.ts pruneBotRequests).
+  "triggers": { "crons": ["17 3 * * *"] },
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
