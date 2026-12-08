@@ -60,16 +60,40 @@ export async function collectBot(c: Context<AppEnv>) {
     return c.json({ error: 'URL must belong to this site' }, 403);
   const bot = classifyBot(b.user_agent);
   if (!bot || isNoisePath(url.pathname)) return c.body(null, 202);
-  await c.env.DB.prepare('INSERT INTO bot_requests (site_id, ts, bot, category, hostname, path) VALUES (?, ?, ?, ?, ?, ?)')
-    .bind(site.id, Date.now(), bot.bot, bot.category, url.hostname, normalizePath(url.pathname)).run();
+  const ts = Date.now();
+  const slot = ts - (ts % BOT_SLOT_MS);
+  const path = normalizePath(url.pathname);
+  const db = c.env.DB;
+  await db.batch([
+    db.prepare('INSERT INTO bot_requests (site_id, ts, bot, category, hostname, path) VALUES (?, ?, ?, ?, ?, ?)')
+      .bind(site.id, ts, bot.bot, bot.category, url.hostname, path),
+    db.prepare('INSERT INTO bot_slots (site_id, slot, bot, category, n) VALUES (?, ?, ?, ?, 1) ON CONFLICT DO UPDATE SET n = n + 1')
+      .bind(site.id, slot, bot.bot, bot.category),
+    db.prepare(`INSERT INTO bot_page_slots (site_id, slot, bot, category, hostname, path, n) VALUES (?, ?, ?, ?, ?, ?, 1)
+      ON CONFLICT DO UPDATE SET n = n + 1`).bind(site.id, slot, bot.bot, bot.category, url.hostname, path),
+  ]);
   return c.body(null, 202);
 }
 
+/** Size of a rollup slot in bot_slots / bot_page_slots (migrations/0012_bot_rollups.sql). Exact for whole- and half-hour timezones;
+ * in a :45 timezone (Asia/Kathmandu, Pacific/Chatham) up to 15 minutes at a bucket edge land in the neighbouring bucket. */
+export const BOT_SLOT_MS = 30 * 60_000;
+/** How long a crawler stats response is served from the edge cache. Crawler data is not live, and a manual reload bypasses it. */
+const BOT_CACHE_S = 60;
+
 export async function botStats(c: Context<AppEnv>) {
   const site = c.get('site');
+  // Edge cache, keyed by site, its timezone (bucket labels depend on it) and the full query. Access was already checked for this site.
+  const cache = typeof caches !== 'undefined' ? (caches as unknown as { default: Cache }).default : null;
+  const key = new Request(`https://bot-stats.cache/${site.id}/${encodeURIComponent(site.timezone)}?${new URL(c.req.url).searchParams}`);
+  const hit = await cache?.match(key);
+  if (hit) return new Response(hit.body, { headers: { 'content-type': 'application/json', 'cache-control': 'private, no-store', 'x-cache': 'HIT' } });
+
   const range = resolveRange(c.req.query(), site.timezone, site.created_at);
-  let where = 'site_id = ? AND ts >= ? AND ts < ?';
-  const params: (string | number)[] = [site.id, range.from, range.to];
+  // Rollups hold slot starts: a slot is in range if it starts in it, so the first partial slot of a rolling range counts whole.
+  let where = 'site_id = ? AND slot >= ? AND slot < ?';
+  const params: (string | number)[] = [site.id, range.from - (range.from % BOT_SLOT_MS), range.to];
+  let byPage = false;
   for (const [query, column] of [['bot_names', 'bot'], ['page_paths', 'path']] as const) {
     const raw = c.req.query(query);
     if (raw === undefined) continue;
@@ -77,6 +101,7 @@ export async function botStats(c: Context<AppEnv>) {
     try { values = JSON.parse(raw); } catch { return c.json({ error: 'Invalid bot filters' }, 400); }
     if (!Array.isArray(values) || values.length > 100 || values.some(v => typeof v !== 'string' || v.length > 500))
       return c.json({ error: 'Invalid bot filters' }, 400);
+    if (column === 'path') byPage = true;
     if (!values.length) where += ' AND 0';
     else {
       where += ` AND ${column} IN (SELECT value FROM json_each(?))`;
@@ -93,19 +118,31 @@ export async function botStats(c: Context<AppEnv>) {
     params.push(...categories[category]);
   }
   const offset = tzOffset(site.timezone, range.to);
-  const bucket = bucketSql('ts', range.granularity, offset);
-  const [total, bots, pages, recent, traffic, pageBots, pageTraffic] = await c.env.DB.batch([
-    c.env.DB.prepare(`SELECT COUNT(*) AS requests, COUNT(DISTINCT bot) AS bots FROM bot_requests WHERE ${where}`).bind(...params),
-    c.env.DB.prepare(`SELECT bot, category, COUNT(*) AS requests FROM bot_requests WHERE ${where} GROUP BY bot, category ORDER BY requests DESC, bot LIMIT 100`).bind(...params),
-    c.env.DB.prepare(`SELECT path, COUNT(*) AS requests FROM bot_requests WHERE ${where} GROUP BY path ORDER BY requests DESC, path LIMIT 100`).bind(...params),
-    c.env.DB.prepare(`SELECT ts, bot, category, hostname, path FROM bot_requests WHERE ${where} ORDER BY ts DESC, id DESC LIMIT 30`).bind(...params),
-    c.env.DB.prepare(`SELECT ${bucket} AS bucket, bot, category, COUNT(*) AS requests FROM bot_requests WHERE ${where} GROUP BY bucket, bot, category ORDER BY bucket`).bind(...params),
-    c.env.DB.prepare(`SELECT hostname, path, bot, category, COUNT(*) AS requests FROM bot_requests WHERE ${where} GROUP BY hostname, path, bot, category ORDER BY requests DESC LIMIT 1000`).bind(...params),
-    c.env.DB.prepare(`SELECT ${bucket} AS bucket, path, COUNT(*) AS requests FROM bot_requests WHERE ${where}
-      AND path IN (SELECT path FROM bot_requests WHERE ${where} GROUP BY path ORDER BY COUNT(*) DESC, path LIMIT 100)
-      GROUP BY bucket, path ORDER BY bucket`).bind(...params, ...params),
+  const bucket = bucketSql('slot', range.granularity, offset);
+  // Crawler-level numbers come from the small per-crawler rollup unless a page filter needs the per-page one.
+  const counts = byPage ? 'bot_page_slots' : 'bot_slots';
+  const db = c.env.DB;
+  const [total, bots, pages, recent, traffic, pageBots] = await db.batch([
+    db.prepare(`SELECT COALESCE(SUM(n), 0) AS requests, COUNT(DISTINCT bot) AS bots FROM ${counts} WHERE ${where}`).bind(...params),
+    db.prepare(`SELECT bot, category, SUM(n) AS requests FROM ${counts} WHERE ${where} GROUP BY bot, category ORDER BY requests DESC, bot LIMIT 100`).bind(...params),
+    db.prepare(`SELECT path, SUM(n) AS requests FROM bot_page_slots WHERE ${where} GROUP BY path ORDER BY requests DESC, path LIMIT 100`).bind(...params),
+    // Raw rows, but only from the newest 30 matching slots on: those hold at least 30 requests, so the index range stays short.
+    db.prepare(`SELECT ts, bot, category, hostname, path FROM bot_requests
+      WHERE ${where.replace('slot >= ? AND slot < ?', 'ts >= ? AND ts < ?')}
+        AND ts >= COALESCE((SELECT MIN(slot) FROM (SELECT slot FROM ${counts} WHERE ${where} ORDER BY slot DESC LIMIT 30)), 0)
+      ORDER BY ts DESC, id DESC LIMIT 30`).bind(site.id, range.from, ...params.slice(2), ...params),
+    db.prepare(`SELECT ${bucket} AS bucket, bot, category, SUM(n) AS requests FROM ${counts} WHERE ${where} GROUP BY bucket, bot, category ORDER BY bucket`).bind(...params),
+    db.prepare(`SELECT hostname, path, bot, category, SUM(n) AS requests FROM bot_page_slots WHERE ${where} GROUP BY hostname, path, bot, category ORDER BY requests DESC LIMIT 1000`).bind(...params),
   ]);
+  // The page chart covers the top 100 pages, which the pages query above already found (same order and limit).
+  const top = (pages.results as { path: string }[]).map(p => p.path);
+  const pageTraffic = top.length
+    ? (await db.prepare(`SELECT ${bucket} AS bucket, path, SUM(n) AS requests FROM bot_page_slots
+        WHERE ${where} AND path IN (SELECT value FROM json_each(?)) GROUP BY bucket, path ORDER BY bucket`).bind(...params, JSON.stringify(top)).all()).results
+    : [];
   const labels = bucketLabels(range, offset);
-  return c.json({ range, labels, pageTraffic: pageTraffic.results, traffic: traffic.results, pageBots: pageBots.results,
+  const body = JSON.stringify({ range, labels, pageTraffic, traffic: traffic.results, pageBots: pageBots.results,
     total: total.results[0], bots: bots.results, pages: pages.results, recent: recent.results });
+  if (cache) c.executionCtx.waitUntil(cache.put(key, new Response(body, { headers: { 'content-type': 'application/json', 'cache-control': `max-age=${BOT_CACHE_S}` } })));
+  return new Response(body, { headers: { 'content-type': 'application/json', 'cache-control': 'private, no-store', 'x-cache': 'MISS' } });
 }

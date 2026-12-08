@@ -7,7 +7,21 @@ export class ApiError extends Error {
   }
 }
 
-export async function api<T = any>(path: string, init?: RequestInit & { json?: unknown }): Promise<T> {
+/** GETs started in the same tick, so panels mounting together share one request. A later call (a refresh) always fetches anew. */
+const inflight = new Map<string, Promise<unknown>>();
+
+export function api<T = any>(path: string, init?: RequestInit & { json?: unknown }): Promise<T> {
+  if (init) return request<T>(path, init);
+  let p = inflight.get(path) as Promise<T> | undefined;
+  if (!p) {
+    p = request<T>(path);
+    inflight.set(path, p);
+    setTimeout(() => inflight.delete(path), 0);
+  }
+  return p;
+}
+
+async function request<T>(path: string, init?: RequestInit & { json?: unknown }): Promise<T> {
   const res = await fetch(path, {
     ...init,
     credentials: 'same-origin',

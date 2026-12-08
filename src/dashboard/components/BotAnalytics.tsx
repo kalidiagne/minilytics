@@ -75,7 +75,8 @@ export function BotAnalytics({ embedded = false }: { embedded?: boolean }) {
     controls.current?.querySelector<HTMLInputElement>('[role="dialog"] input')?.focus();
     return () => { document.removeEventListener('pointerdown', close); document.removeEventListener('keydown', escape); };
   }, [menu]);
-  const url = `/api/sites/${site.id}/bots?${qs({ ...q, filters: {} })}`;
+  // The server caches crawler stats for a minute; a manual refresh (reloadKey) asks for a fresh copy.
+  const url = `/api/sites/${site.id}/bots?${qs({ ...q, filters: {} })}${reloadKey ? `&r=${reloadKey}` : ''}`;
   const { data: all, error: baseError } = useApi<BotData>(url, reloadKey);
   const options = useMemo(() => {
     if (!all) return null;

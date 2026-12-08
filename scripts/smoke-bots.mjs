@@ -1,4 +1,4 @@
-// Local-only integration test. Requires wrangler dev and migration 0010.
+// Local-only integration test. Requires wrangler dev and migrations 0010 and 0012.
 import assert from 'node:assert/strict';
 const base = process.env.BASE ?? 'http://localhost:8787';
 if (!['localhost', '127.0.0.1', '[::1]'].includes(new URL(base).hostname)) throw new Error('Use a local test server');
@@ -54,7 +54,9 @@ try {
   const largeFilters = await call(`/api/sites/${site.id}/bots?period=today&bot_names=${encodeURIComponent(JSON.stringify(['GPTBot', ...Array.from({ length: 99 }, (_, i) => 'bot' + i)]))}&page_paths=${encodeURIComponent(JSON.stringify(['/pricing', ...Array.from({ length: 99 }, (_, i) => '/page' + i)]))}`);
   assert.equal(largeFilters.total.requests, 2);
   assert.equal((await report({ url: 'https://app.bot-smoke.example/pricing', user_agent: 'GPTBot/1.0' })).status, 202);
-  const crossHost = await call(`/api/sites/${site.id}/bots?period=today`);
+  // Same query again: served from the one-minute cache until a refresh key changes it.
+  assert.equal((await call(`/api/sites/${site.id}/bots?period=today`)).total.requests, 4);
+  const crossHost = await call(`/api/sites/${site.id}/bots?period=today&r=1`);
   assert.deepEqual(crossHost.pages, [{ path: '/pricing', requests: 5 }]);
   assert.equal(crossHost.pageTraffic.reduce((n, r) => n + r.requests, 0), 5);
   const humanBot = await fetch(base + '/api/event', { method: 'POST', headers: { 'user-agent': 'Claude-User/1.0' }, body: JSON.stringify({ w: site.id, u: 'https://bot-smoke.example/', t: 'pageview', vid: 'claude-visitor', sid: 'claude-session' }) });
