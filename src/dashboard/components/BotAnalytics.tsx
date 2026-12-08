@@ -18,7 +18,8 @@ interface BotData {
   traffic: (BotRow & { bucket: string })[];
   pages: { path: string; requests: number }[];
   pageTraffic: { bucket: string; path: string; requests: number }[];
-  pageBots: (BotRow & { hostname: string; path: string })[];
+  /** The group's top pages, ignoring the bot/page picks: the page picker's list. */
+  pageOptions: { path: string; requests: number }[];
   recent: { ts: number; bot: string; category: string; hostname: string; path: string }[];
 }
 const GROUPS: { key: Group; label: string }[] = [
@@ -77,24 +78,24 @@ export function BotAnalytics({ embedded = false }: { embedded?: boolean }) {
   }, [menu]);
   // The server caches crawler stats for a minute; a manual refresh (reloadKey) asks for a fresh copy.
   const url = `/api/sites/${site.id}/bots?${qs({ ...q, filters: {} })}${reloadKey ? `&r=${reloadKey}` : ''}`;
-  const { data: all, error: baseError } = useApi<BotData>(url, reloadKey);
-  const options = useMemo(() => {
-    if (!all) return null;
-    const counts: Record<Group, number> = { answers: 0, indexing: 0, training: 0, other: 0 };
-    const bots = new Map<string, number>();
-    const paths = new Map<string, number>();
-    for (const r of all.bots) {
-      counts[group(r.category)] += r.requests;
-      if (group(r.category) === active) bots.set(provider(r.bot), (bots.get(provider(r.bot)) ?? 0) + r.requests);
-    }
-    for (const r of all.pageBots) if (group(r.category) === active) paths.set(r.path, (paths.get(r.path) ?? 0) + r.requests);
-    const sorted = (m: Map<string, number>) => [...m].map(([name, requests]) => ({ name, requests })).sort((a, b) => b.requests - a.requests || a.name.localeCompare(b.name));
-    return { counts, bots: sorted(bots), pages: sorted(paths).slice(0, 100) };
-  }, [all, active]);
+  // Group counts and the crawler picker: a cheap summary of the whole period, whatever group is open.
+  const { data: all, error: baseError } = useApi<Pick<BotData, 'total' | 'bots'>>(`${url}&summary=1`, reloadKey);
   const extra: Record<string, string> = { bot_group: active };
   if (selectedBots !== null) extra.bot_names = JSON.stringify((all?.bots ?? []).filter(b => selectedBots.includes(provider(b.bot))).map(b => b.bot));
   if (selectedPages !== null) extra.page_paths = JSON.stringify(selectedPages);
   const { data, error, loading } = useApi<BotData>(all ? `${url}&${new URLSearchParams(extra)}` : null, reloadKey);
+  const options = useMemo(() => {
+    if (!all) return null;
+    const counts: Record<Group, number> = { answers: 0, indexing: 0, training: 0, other: 0 };
+    const bots = new Map<string, number>();
+    for (const r of all.bots) {
+      counts[group(r.category)] += r.requests;
+      if (group(r.category) === active) bots.set(provider(r.bot), (bots.get(provider(r.bot)) ?? 0) + r.requests);
+    }
+    const sorted = (m: Map<string, number>) => [...m].map(([name, requests]) => ({ name, requests })).sort((a, b) => b.requests - a.requests || a.name.localeCompare(b.name));
+    const pages = (data?.pageOptions ?? []).map(p => ({ name: p.path, requests: p.requests }));
+    return { counts, bots: sorted(bots), pages };
+  }, [all, active, data?.pageOptions]);
   const content = useMemo(() => {
     if (!data || !options) return null;
     const botTotals = new Map<string, number>();

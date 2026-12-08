@@ -31,7 +31,11 @@ try {
   assert.equal(stats.bots.find(x => x.bot === 'GPTBot').requests, 2);
   assert.equal(stats.recent.length, 4);
   assert.equal(stats.traffic.reduce((n, r) => n + r.requests, 0), 4);
-  assert.equal(stats.pageBots.reduce((n, r) => n + r.requests, 0), 4);
+  assert.deepEqual(stats.pageOptions, stats.pages);
+  const summary = await call(`/api/sites/${site.id}/bots?period=today&summary=1`);
+  assert.equal(summary.total.requests, 4);
+  assert.equal(summary.bots.length, 3);
+  assert.equal(summary.pages, undefined);
   assert.ok(stats.traffic.every(r => stats.labels.includes(r.bucket)));
   assert.ok(stats.labels.includes(new Date(Date.now()).toISOString().slice(0, 13) + ':00'));
   assert.equal(stats.traffic.find(r => r.bot === 'GPTBot').requests, 2);
@@ -42,6 +46,7 @@ try {
   assert.equal(filtered.total.requests, 2);
   assert.equal(filtered.traffic.length, 1);
   assert.equal(filtered.pageTraffic[0].requests, 2);
+  assert.deepEqual(filtered.pageOptions, [{ path: '/pricing', requests: 2 }]);
   const none = await call(`/api/sites/${site.id}/bots?period=today&bot_names=[]`);
   assert.equal(none.total.requests, 0);
   const answers = await call(`/api/sites/${site.id}/bots?period=today&bot_group=answers`);
