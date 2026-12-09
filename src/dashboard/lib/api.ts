@@ -102,6 +102,11 @@ export interface BreakdownRow {
   customers: number;
   extra?: string | null;
   prevVisitors?: number;
+  /** Pages: average engaged time per view (ms) and deepest scroll (%). */
+  engaged?: number | null;
+  scroll?: number | null;
+  /** Clicks / forms / errors: rage, dead, auto · start, submit, abandon · js. */
+  kind?: string | null;
 }
 
 export type Filters = Record<string, string>;

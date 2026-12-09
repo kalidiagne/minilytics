@@ -2,7 +2,7 @@ import type { Context } from 'hono';
 import { isHosted, siteAccessSql, type User } from './auth';
 import type { AppEnv, Env, Site } from './env';
 import { currencyDecimals } from './payments';
-import { breakdown, ctxFor, customers, funnel, overview, realtime, sparklines, visitorProfile, visitors, type FunnelStep } from './stats';
+import { breakdown, ctxFor, customers, flows, funnel, overview, realtime, sparklines, visitorProfile, visitors, type FunnelStep } from './stats';
 import { userForBearer } from './tokens';
 import { PERIODS } from './lib/time';
 
@@ -45,6 +45,7 @@ export const DIMENSIONS = [
   'source', 'channel', 'referrer', 'campaign', 'keyword', 'utm_source', 'utm_medium', 'utm_content', 'ref',
   'page', 'entry_page', 'exit_page', 'exit_link', 'goal', 'hostname',
   'country', 'region', 'city', 'browser', 'os', 'device',
+  'duration', 'click', 'form', 'error',
 ];
 
 const readOnly = (title: string) => ({ title, readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false });
@@ -74,7 +75,7 @@ export const TOOLS = [
     name: 'get_breakdown',
     title: 'Top sources, pages, countries…',
     description:
-      'Visitors, pageviews, revenue and paying customers grouped by one dimension, sorted by visitors. Use it for "where does traffic / money come from", top pages, top countries, devices, UTM campaigns, goals (custom events) and outbound links (exit_link). For source, "extra" is the referrer domain; for region/city it is the country.',
+      'Visitors, pageviews, revenue and paying customers grouped by one dimension, sorted by visitors. Use it for "where does traffic / money come from", top pages, top countries, devices, UTM campaigns, goals (custom events) and outbound links (exit_link). For source, "extra" is the referrer domain; for region/city it is the country. page rows also have engaged (average seconds on the page) and scroll (average deepest scroll, %). duration groups visits by engaged time. click / form / error list interactions (if the site opted in with data-track; rage clicks always): kind is rage / dead / auto, start / submit / abandon, or js, and extra is the page.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -107,8 +108,19 @@ export const TOOLS = [
   {
     name: 'list_visitors',
     title: 'Recent visitors',
-    description: 'Visitors seen in the period, most recent first: visits, pageviews, time on site, source, location, device, identity if known, and total spent.',
-    inputSchema: { type: 'object', properties: { site: SITE, ...RANGE_PROPS, filters: FILTERS, limit: limit(25, 100) }, required: ['site'], additionalProperties: false },
+    description: 'Visitors seen in the period, most recent first (or sorted by another column): visits, pageviews, time on site, source, location, device, identity if known, and total spent.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        site: SITE,
+        ...RANGE_PROPS,
+        filters: FILTERS,
+        sort: { type: 'string', enum: ['last_seen', 'sessions', 'pageviews', 'duration', 'spent'], default: 'last_seen' },
+        limit: limit(25, 100),
+      },
+      required: ['site'],
+      additionalProperties: false,
+    },
     annotations: readOnly('Visitors'),
   },
   {
@@ -117,6 +129,25 @@ export const TOOLS = [
     description: 'Everything one visitor did: identity, every visit with its source, the pages and goals in order, and their payments. visitor_id comes from list_visitors, list_customers or get_realtime.',
     inputSchema: { type: 'object', properties: { site: SITE, visitor_id: { type: 'string' } }, required: ['site', 'visitor_id'], additionalProperties: false },
     annotations: readOnly('Visitor profile'),
+  },
+  {
+    name: 'get_paths',
+    title: 'Top user paths',
+    description: 'The most common page sequences visitors follow from the first page of a visit (repeat views of a page count once), with how many visits took each path. Use it for "what do people do after landing", "where do they go from the homepage".',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        site: SITE,
+        ...RANGE_PROPS,
+        filters: FILTERS,
+        depth: { type: 'integer', minimum: 2, maximum: 6, default: 3, description: 'Pages per path.' },
+        entry: { type: 'string', description: 'Only visits that landed on this page, e.g. /pricing.' },
+        limit: limit(20, 100),
+      },
+      required: ['site'],
+      additionalProperties: false,
+    },
+    annotations: readOnly('Top paths'),
   },
   {
     name: 'list_funnels',
@@ -155,7 +186,7 @@ export const TOOLS = [
 
 const TIME_KEYS = new Set(['ts', 'started_at', 'last_seen_at', 'last_seen', 'first_seen', 'created_at', 'now']);
 const MONEY_KEYS = new Set(['amount', 'spent', 'revenue', 'revenuePerVisitor']);
-const DURATION_KEYS = new Set(['duration', 'avgDuration']); // stored in ms, shown in seconds
+const DURATION_KEYS = new Set(['duration', 'avgDuration', 'engaged', 'engaged_ms']); // stored in ms, shown in seconds
 const DROP_KEYS = new Set(['site_id', 'lat', 'lon', 'api_key', 'dodo_webhook_secret', 'stripe_webhook_secret', 'payload', 'owner_id']);
 
 export function humanize(value: unknown, decimals: number): unknown {
@@ -291,8 +322,8 @@ export async function callTool(env: Env, user: User, name: string, a: Args): Pro
     }
     case 'list_visitors': {
       const ctx = ctxFor(env.DB, site, rangeQuery(a));
-      const rows = (await visitors(ctx)) as Record<string, unknown>[];
       const lim = int(a.limit, 25, 100);
+      const rows = (await visitors(ctx, str(a.sort) ?? 'last_seen', 'desc', lim)) as Record<string, unknown>[];
       return { ...base, range: describeRange(site, ctx.range), notes: 'duration is in seconds.', visitors: humanize(rows.slice(0, lim), d) };
     }
     case 'get_visitor': {
@@ -307,6 +338,16 @@ export async function callTool(env: Env, user: User, name: string, a: Args): Pro
         events: humanize(p.events.slice(0, 200), d),
         events_truncated: p.events.length > 200,
         payments: humanize(p.payments, d),
+      };
+    }
+    case 'get_paths': {
+      const ctx = ctxFor(env.DB, site, rangeQuery(a));
+      const f = await flows(ctx, int(a.depth, 3, 6), str(a.entry), int(a.limit, 20, 100));
+      return {
+        ...base,
+        range: describeRange(site, ctx.range),
+        visits: f.total,
+        paths: f.flows.map((x) => ({ path: x.steps.join(' → '), visits: x.sessions, share_pct: f.total ? pct(x.sessions / f.total) : 0 })),
       };
     }
     case 'list_funnels': {

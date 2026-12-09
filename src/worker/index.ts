@@ -23,7 +23,8 @@ import { authorizePage, authorizeSubmit, authServerMetadata, protectedResourceMe
 import { createPersonalToken, listTokens, revokeGrant } from './tokens';
 import { convertForeignPayments } from './fx';
 import { handleClearDatafastImport, handleImportBatch } from './importer';
-import { breakdown, customers, funnel, makeCtx, notBot, overview, realtime, sparklines, visitorProfile, visitors, type FunnelStep } from './stats';
+import { breakdown, customers, flows, funnel, makeCtx, notBot, overview, realtime, sparklines, visitorProfile, visitors, type FunnelStep } from './stats';
+import { csvStream, EXPORT_KINDS, exportPager } from './export';
 
 import { collectBot, botStats, pruneBotRequests } from './bots';
 
@@ -355,7 +356,36 @@ app.post('/api/sites/:id/pending-payments', async (c) => {
 app.post('/api/sites/:id/rematch', async (c) => c.json(await rematchPayments(c.env.DB, c.get('site'))));
 app.get('/api/sites/:id/realtime', async (c) => c.json(await realtime(c.env.DB, c.get('site'))));
 app.get('/api/sites/:id/customers', async (c) => c.json(await customers(makeCtx(c))));
-app.get('/api/sites/:id/visitors', async (c) => c.json(await visitors(makeCtx(c))));
+app.get('/api/sites/:id/visitors', async (c) =>
+  c.json(await visitors(makeCtx(c), c.req.query('sort'), c.req.query('dir'), Number(c.req.query('limit')) || 200)),
+);
+app.get('/api/sites/:id/flows', async (c) =>
+  c.json(await flows(makeCtx(c), Number(c.req.query('depth')) || 3, c.req.query('entry') || undefined, Number(c.req.query('limit')) || 50)),
+);
+
+// CSV downloads of what the dashboard shows (same period and filters), streamed page by page.
+app.get('/api/sites/:id/export', async (c) => {
+  const kind = c.req.query('kind') ?? '';
+  if (!(EXPORT_KINDS as readonly string[]).includes(kind)) return c.json({ error: `kind must be one of ${EXPORT_KINDS.join(', ')}` }, 400);
+  const ctx = makeCtx(c);
+  const dim = c.req.query('dim') || undefined;
+  let pager;
+  try {
+    pager = exportPager(ctx, { kind, dim, depth: Number(c.req.query('depth')) || undefined, entry: c.req.query('entry') || undefined });
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400);
+  }
+  const site = c.get('site');
+  const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+  const name = `${site.domain}-${kind}${kind === 'breakdown' && dim ? '-' + dim : ''}-${day(ctx.range.from)}_${day(ctx.range.to - 1)}.csv`.replace(/[^\w.-]+/g, '_');
+  return new Response(csvStream(pager), {
+    headers: {
+      'Content-Type': 'text/csv; charset=utf-8',
+      'Content-Disposition': `attachment; filename="${name}"`,
+      'Cache-Control': 'no-store',
+    },
+  });
+});
 app.get('/api/sites/:id/visitors/:vid', async (c) =>
   c.json(await visitorProfile(c.env.DB, c.get('site'), c.req.param('vid'))),
 );

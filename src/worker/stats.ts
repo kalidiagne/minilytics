@@ -25,14 +25,17 @@ const SESSION_FILTERS = [
   'hostname',
 ] as const;
 
-export type Filters = Partial<Record<(typeof SESSION_FILTERS)[number] | 'page' | 'goal', string>>;
+/** Filters on what happened during the visit (an event of that type and name) rather than on the visit's own columns. */
+const EVENT_FILTERS = ['page', 'goal', 'click', 'form', 'error'] as const;
+
+export type Filters = Partial<Record<(typeof SESSION_FILTERS)[number] | (typeof EVENT_FILTERS)[number] | 'duration', string>>;
 
 export function parseFilters(raw: string | undefined): Filters {
   if (!raw) return {};
   try {
     const obj = JSON.parse(raw);
     const out: Filters = {};
-    for (const k of [...SESSION_FILTERS, 'page', 'goal'] as const) {
+    for (const k of [...SESSION_FILTERS, ...EVENT_FILTERS, 'duration'] as const) {
       if (typeof obj[k] === 'string') out[k] = obj[k].slice(0, 500);
     }
     return out;
@@ -42,7 +45,7 @@ export function parseFilters(raw: string | undefined): Filters {
 }
 
 /** SQL + params restricting sessions `s` by the dashboard filters (not by time). */
-function filterSql(f: Filters): { sql: string; params: unknown[] } {
+export function filterSql(f: Filters): { sql: string; params: unknown[] } {
   const parts: string[] = [];
   const params: unknown[] = [];
   for (const k of SESSION_FILTERS) {
@@ -54,13 +57,17 @@ function filterSql(f: Filters): { sql: string; params: unknown[] } {
       params.push(v);
     }
   }
-  if (f.page) {
-    parts.push(`EXISTS (SELECT 1 FROM events fe WHERE fe.site_id = s.site_id AND fe.session_id = s.id AND fe.type = 'pageview' AND fe.path = ?)`);
-    params.push(f.page);
+  for (const k of EVENT_FILTERS) {
+    const v = f[k];
+    if (!v) continue;
+    const [type, col] = k === 'page' ? ['pageview', 'path'] : [k, 'name'];
+    parts.push(`EXISTS (SELECT 1 FROM events fe WHERE fe.site_id = s.site_id AND fe.session_id = s.id AND fe.type = '${type}' AND fe.${col} = ?)`);
+    params.push(v);
   }
-  if (f.goal) {
-    parts.push(`EXISTS (SELECT 1 FROM events fe WHERE fe.site_id = s.site_id AND fe.session_id = s.id AND fe.type = 'goal' AND fe.name = ?)`);
-    params.push(f.goal);
+  // Time-spent bucket (the "Time spent" tab), one of DURATION_BUCKETS.
+  if (f.duration) {
+    parts.push(`${DURATION_BUCKET('s')} = ?`);
+    params.push(f.duration);
   }
   return { sql: parts.length ? ' AND ' + parts.join(' AND ') : '', params };
 }
@@ -87,9 +94,9 @@ export const DATACENTER_ENGAGED_MS = 10_000;
  * stays blank, a datacenter session unless it completed a goal or stayed engaged for 10s+, and every scanner or headless session. */
 export const notBot = (a = 's') =>
   `(${a}.bot IS NULL OR (${a}.bot = 'burst' AND NOT (${BLANK(a)})) OR (${a}.bot = 'datacenter' AND (${a}.goals > 0 OR ${a}.duration >= ${DATACENTER_ENGAGED_MS})))`;
-const EVENT_SESSION = `JOIN sessions s ON s.site_id = e.site_id AND s.id = e.session_id`;
+export const EVENT_SESSION = `JOIN sessions s ON s.site_id = e.site_id AND s.id = e.session_id`;
 
-interface Ctx {
+export interface Ctx {
   db: D1Database;
   site: Site;
   range: Range;
@@ -111,7 +118,7 @@ export function ctxFor(
   return { db, site, range, filters: parseFilters(q.filters), offset: tzOffset(site.timezone, range.to) };
 }
 
-function sessionsWhere(ctx: Ctx, from = ctx.range.from, to = ctx.range.to, bots = false) {
+export function sessionsWhere(ctx: Ctx, from = ctx.range.from, to = ctx.range.to, bots = false) {
   const f = filterSql(ctx.filters);
   return {
     sql: `s.site_id = ? AND s.started_at >= ? AND s.started_at < ? AND ${bots ? 'NOT ' : ''}${notBot()}${f.sql}`,
@@ -247,6 +254,12 @@ export async function overview(ctx: Ctx) {
   };
 }
 
+/** Engaged-time buckets for a visit. The leading digit keeps them in order when sorted by label. */
+export const DURATION_BUCKETS = ['0-10s', '10-30s', '30s-1m', '1-3m', '3-10m', '10m+'] as const;
+export const DURATION_BUCKET = (a: string) =>
+  `CASE WHEN ${a}.duration < 10000 THEN '0-10s' WHEN ${a}.duration < 30000 THEN '10-30s' WHEN ${a}.duration < 60000 THEN '30s-1m'
+        WHEN ${a}.duration < 180000 THEN '1-3m' WHEN ${a}.duration < 600000 THEN '3-10m' ELSE '10m+' END`;
+
 /** Session dimensions, keyed by the name the dashboard asks for. */
 const SESSION_DIMS: Record<string, string> = {
   channel: 's.channel',
@@ -267,7 +280,30 @@ const SESSION_DIMS: Record<string, string> = {
   exit_page: 's.exit_page',
   hostname: 's.hostname',
   referrer: 's.referrer',
+  duration: DURATION_BUCKET('s'),
 };
+
+/** Each visitor's payments in the period, summed. Binds: site id, from, to. */
+const PAID_BY_VISITOR = `SELECT visitor_id, SUM(amount) AS amount FROM payments
+  WHERE site_id = ? AND ts >= ? AND ts < ? AND visitor_id IS NOT NULL GROUP BY visitor_id`;
+/** Keeps a breakdown's (label, visitor) pairs to paying visitors. Binds: site id, from, to. */
+const PAYING = ` AND e.visitor_id IN (SELECT visitor_id FROM payments WHERE site_id = ? AND ts >= ? AND ts < ? AND visitor_id IS NOT NULL)`;
+
+/** Revenue and customers per label from (label, visitor) pairs and per-visitor totals. Done here, not in SQL: SQLite
+ * joins the two by scanning one for every row of the other (15 s on a 50,000-visit month); this is one pass each. */
+function revenueByLabel(pairs: { label: string | null; visitor_id: string }[], paid: { visitor_id: string; amount: number }[]) {
+  const amount = new Map(paid.map((p) => [p.visitor_id, p.amount]));
+  const out = new Map<string | null, { label: string | null; revenue: number; customers: number }>();
+  for (const x of pairs) {
+    const a = amount.get(x.visitor_id);
+    if (a === undefined) continue;
+    const row = out.get(x.label) ?? { label: x.label, revenue: 0, customers: 0 };
+    row.revenue += a;
+    row.customers++;
+    out.set(x.label, row);
+  }
+  return [...out.values()];
+}
 
 export interface BreakdownRow {
   label: string | null;
@@ -279,7 +315,16 @@ export interface BreakdownRow {
   extra?: string | null;
   /** Goals only: distinct visitors who completed it in the previous period of the same length. */
   prevVisitors?: number;
+  /** Pages only: average engaged time per view (ms) and average deepest scroll (%), over views that reported them. */
+  engaged?: number | null;
+  scroll?: number | null;
+  /** Interactions (clicks, forms, errors): the kind, e.g. rage / dead / auto or start / submit / abandon. */
+  kind?: string | null;
 }
+
+/** Every dimension breakdown() answers. */
+export const isBreakdownDim = (dim: string) =>
+  !!SESSION_DIMS[dim] || ['page', 'exit_link', 'goal', 'click', 'form', 'error'].includes(dim);
 
 export async function breakdown(ctx: Ctx, dim: string, limit = 100): Promise<BreakdownRow[]> {
   const { db } = ctx;
@@ -320,24 +365,50 @@ export async function breakdown(ctx: Ctx, dim: string, limit = 100): Promise<Bre
     const f = filterSql(ctx.filters);
     const params = [ctx.site.id, ctx.range.from, ctx.range.to, ...f.params];
     const base = `FROM events e ${EVENT_SESSION} WHERE e.site_id = ? AND e.type = 'pageview' AND e.ts >= ? AND e.ts < ? AND ${notBot()}${f.sql}`;
-    const [v, r] = await db.batch([
+    const [v, pairs, paid] = await db.batch([
       db
         .prepare(
-          `SELECT e.path AS label, COUNT(DISTINCT e.visitor_id) AS visitors, COUNT(*) AS pageviews ${base}
+          `SELECT e.path AS label, COUNT(DISTINCT e.visitor_id) AS visitors, COUNT(*) AS pageviews,
+                  AVG(e.engaged_ms) AS engaged, AVG(e.scroll) AS scroll ${base}
            GROUP BY label ORDER BY visitors DESC LIMIT ${lim}`,
         )
         .bind(...params),
       // Revenue from customers who viewed the page during the period.
-      db
-        .prepare(
-          `SELECT pv.label, SUM(p.amount) AS revenue, COUNT(DISTINCT p.visitor_id) AS customers
-           FROM (SELECT DISTINCT e.path AS label, e.visitor_id ${base}) pv
-           JOIN payments p ON p.site_id = ? AND p.visitor_id = pv.visitor_id AND p.ts >= ? AND p.ts < ?
-           GROUP BY pv.label`,
-        )
-        .bind(...params, ctx.site.id, ctx.range.from, ctx.range.to),
+      db.prepare(`SELECT DISTINCT e.path AS label, e.visitor_id ${base}${PAYING}`).bind(...params, ctx.site.id, ctx.range.from, ctx.range.to),
+      db.prepare(PAID_BY_VISITOR).bind(ctx.site.id, ctx.range.from, ctx.range.to),
     ]);
-    return merge(v.results as any[], r.results as any[]);
+    const rows = merge(v.results as any[], revenueByLabel(pairs.results as any[], paid.results as any[]));
+    const eng = new Map((v.results as any[]).map((x) => [x.label, x]));
+    for (const row of rows) {
+      const x = eng.get(row.label);
+      row.engaged = x?.engaged == null ? null : Math.round(x.engaged);
+      row.scroll = x?.scroll == null ? null : Math.round(x.scroll);
+    }
+    return rows;
+  }
+
+  // Interactions: which buttons get clicked (and which get rage or dead clicks), forms, JavaScript errors.
+  if (dim === 'click' || dim === 'form' || dim === 'error') {
+    const f = filterSql(ctx.filters);
+    const res = await db
+      .prepare(
+        `SELECT e.name AS label, json_extract(e.props, '$.k') AS kind, COUNT(DISTINCT e.visitor_id) AS visitors, COUNT(*) AS pageviews,
+                MAX(e.path) AS extra
+         FROM events e ${EVENT_SESSION}
+         WHERE e.site_id = ? AND e.type = ? AND e.ts >= ? AND e.ts < ? AND ${notBot()}${f.sql}
+         GROUP BY label, kind ORDER BY visitors DESC LIMIT ${lim}`,
+      )
+      .bind(ctx.site.id, dim, ctx.range.from, ctx.range.to, ...f.params)
+      .all<any>();
+    return res.results.map((x) => ({
+      label: x.label,
+      kind: x.kind,
+      visitors: x.visitors,
+      pageviews: x.pageviews,
+      extra: x.extra,
+      revenue: 0,
+      customers: 0,
+    }));
   }
 
   if (dim === 'exit_link' || dim === 'goal') {
@@ -348,26 +419,20 @@ export async function breakdown(ctx: Ctx, dim: string, limit = 100): Promise<Bre
     // Goals also get the previous period of the same length, so the table can show the change.
     const span = ctx.range.to - ctx.range.from;
     const prevParams = [ctx.site.id, type, ctx.range.from - span, ctx.range.from, ...f.params];
-    const [v, r, pv] = await db.batch([
+    const [v, pairs, paid, pv] = await db.batch([
       db
         .prepare(
           `SELECT e.name AS label, COUNT(DISTINCT e.visitor_id) AS visitors, COUNT(*) AS pageviews ${base}
            GROUP BY label ORDER BY visitors DESC LIMIT ${lim}`,
         )
         .bind(...params),
-      db
-        .prepare(
-          `SELECT g.label, SUM(p.amount) AS revenue, COUNT(DISTINCT p.visitor_id) AS customers
-           FROM (SELECT DISTINCT e.name AS label, e.visitor_id ${base}) g
-           JOIN payments p ON p.site_id = ? AND p.visitor_id = g.visitor_id AND p.ts >= ? AND p.ts < ?
-           GROUP BY g.label`,
-        )
-        .bind(...params, ctx.site.id, ctx.range.from, ctx.range.to),
+      db.prepare(`SELECT DISTINCT e.name AS label, e.visitor_id ${base}${PAYING}`).bind(...params, ctx.site.id, ctx.range.from, ctx.range.to),
+      db.prepare(PAID_BY_VISITOR).bind(ctx.site.id, ctx.range.from, ctx.range.to),
       db
         .prepare(dim === 'goal' ? `SELECT e.name AS label, COUNT(DISTINCT e.visitor_id) AS visitors ${base} GROUP BY label` : 'SELECT NULL AS label, 0 AS visitors WHERE 0')
         .bind(...(dim === 'goal' ? prevParams : [])),
     ]);
-    const rows = merge(v.results as any[], r.results as any[]);
+    const rows = merge(v.results as any[], revenueByLabel(pairs.results as any[], paid.results as any[]));
     if (dim === 'goal') {
       const prev = new Map((pv.results as any[]).map((x) => [x.label, x.visitors as number]));
       for (const row of rows) row.prevVisitors = prev.get(row.label) ?? 0;
@@ -416,23 +481,87 @@ export async function customers(ctx: Ctx) {
   return res.results;
 }
 
-/** Recent visitors in the period (the "Users" tab). */
-export async function visitors(ctx: Ctx) {
+/** What the "Users" tab can be sorted by. Only these ever reach the SQL. */
+export const VISITOR_SORTS = ['last_seen', 'sessions', 'pageviews', 'duration', 'spent'] as const;
+export type VisitorSort = (typeof VISITOR_SORTS)[number];
+
+/** Visitors in the period (the "Users" tab): the 200 most recent, or the top 200 by another column. */
+export async function visitors(ctx: Ctx, sort: string = 'last_seen', dir: string = 'desc', limit = 200) {
+  const col: VisitorSort = (VISITOR_SORTS as readonly string[]).includes(sort) ? (sort as VisitorSort) : 'last_seen';
+  const order = dir === 'asc' ? 'ASC' : 'DESC';
+  const lim = Math.max(1, Math.min(1000, Math.floor(limit) || 200));
   const w = sessionsWhere(ctx);
+  // Sorting by spend needs lifetime spend for every visitor before the top rows are picked: join it in once.
+  const bySpent = col === 'spent';
+  const payJoin = bySpent
+    ? `LEFT JOIN (SELECT visitor_id, SUM(amount) AS spent FROM payments WHERE site_id = ? AND visitor_id IS NOT NULL GROUP BY visitor_id) pay
+         ON pay.visitor_id = s.visitor_id`
+    : '';
   const res = await ctx.db
     .prepare(
-      `SELECT t.*, v.name, v.email, v.user_id, v.first_seen,
-              (SELECT COALESCE(SUM(amount), 0) FROM payments p WHERE p.site_id = t.site_id AND p.visitor_id = t.visitor_id) AS spent
+      `SELECT t.*, v.name, v.email, v.user_id, v.first_seen
        FROM (
          SELECT s.site_id, s.visitor_id, MAX(s.last_seen_at) AS last_seen, COUNT(*) AS sessions, SUM(s.pageviews) AS pageviews,
-                SUM(s.duration) AS duration, s.source, s.referrer_domain, s.country, s.city, s.device, s.os, s.browser
-         FROM sessions s WHERE ${w.sql} GROUP BY s.visitor_id ORDER BY last_seen DESC LIMIT 200
+                SUM(s.duration) AS duration, s.source, s.referrer_domain, s.country, s.city, s.device, s.os, s.browser,
+                ${bySpent ? 'COALESCE(MAX(pay.spent), 0)' : '0'} AS spent
+         FROM sessions s ${payJoin} WHERE ${w.sql} GROUP BY s.visitor_id ORDER BY ${col} ${order}, last_seen DESC LIMIT ${lim}
        ) t LEFT JOIN visitors v ON v.site_id = t.site_id AND v.id = t.visitor_id
-       ORDER BY t.last_seen DESC`,
+       ORDER BY t.${col} ${order}, t.last_seen DESC`,
     )
-    .bind(...w.params)
-    .all();
-  return res.results;
+    .bind(...(bySpent ? [ctx.site.id] : []), ...w.params)
+    .all<any>();
+  const rows = res.results;
+  if (col !== 'spent' && rows.length) {
+    // Spend for just the rows shown (cheaper than for every visitor in the period).
+    const pay = await ctx.db
+      .prepare(
+        `SELECT p.visitor_id, SUM(p.amount) AS spent FROM payments p
+         WHERE p.site_id = ? AND p.visitor_id IN (SELECT value FROM json_each(?)) GROUP BY p.visitor_id`,
+      )
+      .bind(ctx.site.id, JSON.stringify(rows.map((r) => r.visitor_id)))
+      .all<{ visitor_id: string; spent: number }>();
+    const by = new Map(pay.results.map((p) => [p.visitor_id, p.spent]));
+    for (const r of rows) r.spent = by.get(r.visitor_id) ?? 0;
+  }
+  return rows;
+}
+
+export interface Flow {
+  steps: string[];
+  sessions: number;
+}
+
+/** The most common page sequences visitors follow from the start of a visit (repeat views of a page collapse into one).
+ * `entry` keeps only visits that landed on that page. */
+export async function flows(ctx: Ctx, depth = 3, entry?: string, limit = 50): Promise<{ total: number; flows: Flow[] }> {
+  const d = Math.max(2, Math.min(6, Math.floor(depth) || 3));
+  const lim = Math.max(1, Math.min(200, Math.floor(limit) || 50));
+  const w = sessionsWhere(ctx);
+  const entrySql = entry ? ' AND s.entry_page = ?' : '';
+  // char(31) (unit separator) joins steps: no URL path contains it.
+  const res = await ctx.db
+    .prepare(
+      `WITH pv AS (
+         SELECT e.session_id, e.path, e.ts, e.id,
+                LAG(e.path) OVER (PARTITION BY e.session_id ORDER BY e.ts, e.id) AS prev
+         FROM events e JOIN sessions s ON s.site_id = e.site_id AND s.id = e.session_id
+         WHERE e.site_id = ? AND e.type = 'pageview' AND e.ts >= ? AND ${w.sql}${entrySql}
+       ), steps AS (
+         SELECT session_id, path, ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY ts, id) AS rn
+         FROM pv WHERE prev IS NULL OR prev <> path
+       ), seq AS (
+         SELECT session_id, group_concat(path, char(31)) AS flow
+         FROM (SELECT session_id, path, rn FROM steps WHERE rn <= ? ORDER BY session_id, rn)
+         GROUP BY session_id
+       )
+       SELECT flow, COUNT(*) AS sessions, SUM(COUNT(*)) OVER () AS total FROM seq GROUP BY flow ORDER BY sessions DESC, flow LIMIT ${lim}`,
+    )
+    .bind(ctx.site.id, ctx.range.from, ...w.params, ...(entry ? [entry] : []), d)
+    .all<{ flow: string; sessions: number; total: number }>();
+  return {
+    total: res.results[0]?.total ?? 0,
+    flows: res.results.map((r) => ({ steps: r.flow.split('\x1f'), sessions: r.sessions })),
+  };
 }
 
 /** Everything one visitor did: visits, pages, clicks, payments. */
@@ -441,7 +570,7 @@ export async function visitorProfile(db: D1Database, site: Site, vid: string) {
     db.prepare('SELECT * FROM visitors WHERE site_id = ? AND id = ?').bind(site.id, vid),
     db.prepare('SELECT * FROM sessions WHERE site_id = ? AND visitor_id = ? ORDER BY started_at DESC LIMIT 100').bind(site.id, vid),
     db
-      .prepare('SELECT session_id, ts, type, name, path, props FROM events WHERE site_id = ? AND visitor_id = ? ORDER BY ts DESC LIMIT 1000')
+      .prepare('SELECT session_id, ts, type, name, path, props, engaged_ms, scroll FROM events WHERE site_id = ? AND visitor_id = ? ORDER BY ts DESC LIMIT 2000')
       .bind(site.id, vid),
     db.prepare('SELECT * FROM payments WHERE site_id = ? AND visitor_id = ? ORDER BY ts DESC').bind(site.id, vid),
   ]);
