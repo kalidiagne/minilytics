@@ -122,6 +122,14 @@
     if (d.visibilityState === 'visible' && pings < 30) { pings++; flushTime(false); }
   }, 60000);
 
+  // ---- did the visitor act on this page? A real click, tap or key press since the page was shown. Goals sent
+  // after one carry a: 1. Goals a page sends on load ("shown", "viewed") don't: headless browsers and AI agents
+  // trigger those too, so they don't prove a person is there (the server's datacenter filter relies on this).
+  var acted = false;
+  function act(e) { if (e.isTrusted !== false) acted = true; }
+  d.addEventListener('pointerdown', act, { capture: true, passive: true });
+  d.addEventListener('keydown', act, { capture: true, passive: true });
+
   // ---- pageviews (including single-page-app navigation)
   var lastPage = null, firstView = true, inflight = null, held = [];
   function pageview() {
@@ -129,6 +137,7 @@
     if (page === lastPage) return;
     if (lastPage !== null) flushTime(false);
     lastPage = page;
+    acted = false;
     pings = 0;
     // Goals sent while this pageview is on its way wait for it (see goal()).
     var sent = (inflight = send('pageview', { r: firstView ? d.referrer : '' }));
@@ -163,7 +172,7 @@
   function goal(name, props) {
     if (!name) return;
     pageview();
-    held.push({ n: String(name).slice(0, 64), p: props || undefined, u: cleanUrl(loc.href) });
+    held.push({ n: String(name).slice(0, 64), p: props || undefined, u: cleanUrl(loc.href), a: acted ? 1 : undefined });
     if (!inflight) flushGoals(true);
   }
   function flushGoals(beacon) {

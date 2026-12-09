@@ -28,6 +28,7 @@ it('backfills Meta scanner visits and never counts them, goals or not', () => {
   add('dc', 'Prineville', 'Facebook', null, 0, 0, 'datacenter'); // already flagged: left as is
   add('burst', 'Clonee', 'Facebook', null, 0, 1, 'burst'); // a burst that fired a goal: counted until the backfill
   db.exec(readFileSync('scripts/backfill-meta-scanners.sql', 'utf8'));
+  db.exec(readFileSync('migrations/0016_session_actions.sql', 'utf8')); // notBot() reads actions
   const ids = (sql: string) => db.prepare(sql).all().map((r) => r.id);
   expect(ids(`SELECT id FROM sessions WHERE bot = 'scanner' ORDER BY id`)).toEqual(['burst', 'fb', 'threads']);
   expect(ids(`SELECT id FROM sessions s WHERE ${notBot()} ORDER BY id`)).toEqual(['google', 'milan', 'reader']);
@@ -52,6 +53,7 @@ it('relabels Meta scanners with no referrer and headless Linux visits, and never
   add('other-site', { site: 'x', os: 'Linux', device: 'Desktop' });
   add('dc', { os: 'Linux', device: 'Desktop', bot: 'datacenter' }); // already flagged: left as is
   db.exec(readFileSync('scripts/backfill-headless-and-direct-scanners.sql', 'utf8'));
+  db.exec(readFileSync('migrations/0016_session_actions.sql', 'utf8')); // notBot() reads actions
   const ids = (sql: string) => db.prepare(sql).all().map((r) => r.id);
   expect(ids(`SELECT id FROM sessions WHERE bot = 'scanner'`)).toEqual(['meta']);
   expect(ids(`SELECT id FROM sessions WHERE bot = 'headless'`)).toEqual(['linux']);

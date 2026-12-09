@@ -25,6 +25,8 @@ interface Payload {
   n?: string;
   p?: Record<string, unknown>;
   d?: number;
+  /** Goals only: 1 when the visitor clicked, tapped or typed on the page before the goal (see the tracker). */
+  a?: number;
 }
 
 const clip = (s: unknown, n = 255): string | null =>
@@ -235,7 +237,9 @@ export async function ingest(
     if (!name) return;
     const props = body.p && typeof body.p === 'object' ? JSON.stringify(body.p).slice(0, 1000) : null;
     stmts.push(
-      db.prepare('UPDATE sessions SET goals = goals + 1, last_seen_at = ? WHERE site_id = ? AND id = ?').bind(now, site.id, sid),
+      db
+        .prepare('UPDATE sessions SET goals = goals + 1, actions = actions + ?, last_seen_at = ? WHERE site_id = ? AND id = ?')
+        .bind(body.a === 1 ? 1 : 0, now, site.id, sid),
       insertEvent(db, site.id, sid, vid, now, 'goal', name, path, props),
     );
   } else if (t === 'outbound') {

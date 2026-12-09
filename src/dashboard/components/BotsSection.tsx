@@ -45,7 +45,7 @@ export function BotsSection({ bots, ready }: { bots: Overview['bots'] | undefine
         ) : (
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
             <Stat label="Burst" value={bots!.burst} note="Blank one-page visits arriving 3+ a minute" />
-            <Stat label="Datacenter" value={bots!.datacenter} note="Cloud networks, under 10s and no goal" />
+            <Stat label="Datacenter" value={bots!.datacenter} note="Cloud networks, no click or key press before a goal" />
             <Stat label="Link scanners" value={bots!.scanner} note="Meta checking links posted on Facebook, Instagram, Threads" />
             <Stat label="Headless" value={bots!.headless} note="Desktop Linux Chrome, one page under 10s (relabelled by hand)" />
             <div className="min-w-0 rounded-xl border border-stone-100 p-4">
