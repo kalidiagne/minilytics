@@ -56,7 +56,10 @@ Cloudflare's free plan.
 - Date ranges: today, yesterday, last 24h, last 2 days, 7/30/90 days, 12 months, all time and custom, with ‹ › to step back and forward
 - **Where visitors come from**: channel, referrer (X, Google, ChatGPT, Reddit…), campaign (`utm_campaign`), keyword (`utm_term`), `?ref=` tags
 - **Where they are and what they use**: country, region, city, browser, OS, device
-- **What they did**: pages, entry pages, exit links (outbound clicks), button clicks and custom goals, funnels
+- **What they did**: pages (with time on page and scroll depth), entry pages, exit links (outbound clicks), button clicks and custom goals, funnels, and the most common **paths** through the site
+- **Time spent**: visits grouped by engaged time (0-10s … 10m+), clickable to see who stayed long
+- **Clicks, forms and errors** (opt-in): button clicks, rage clicks, clicks that did nothing, form starts / sends / drop-offs and JavaScript errors, each clickable down to the visitors and their timelines
+- **Sort and export**: every "Show all" table and the Users list sort by any column; CSV export of user paths, visitors, visits, every event, top paths and any breakdown (current period and filters, up to 250,000 rows)
 - **Who paid**: a Journey list of every customer with their source, amount, time to convert, and a full visitor timeline (visit → pages → clicks → payment)
 - **Live globe** (press `M`): every visitor on your site right now, on a 3D globe or 2D map, with a live feed of page views, goals and payments, optional sounds, light/dark map and fullscreen. Map tiles from [OpenFreeMap](https://openfreemap.org), free with no API key
 - Anonymous visitors get friendly, stable names like "brown fox"
@@ -201,6 +204,9 @@ The Terms, Privacy and Refund pages (`/terms`, `/privacy`, `/refund`) are plain-
 - **Single-page apps** (Next.js, React Router…) are handled automatically
 - **Subdomains:** `app.yoursite.com` and `yoursite.com` share the same visitor, because the cookie is set on the root domain
 - **No cookies at all:** add `data-cookieless` (see [Cookieless mode](#cookieless-mode))
+- **Clicks, forms and errors:** add `data-track="clicks forms errors"` (any of the three). Time on each page, scroll depth
+  and rage clicks are always on. Typed values are never sent (forms report the form and the last field's name only),
+  email addresses in button text are masked, and `data-ml-ignore` on an element keeps its clicks out
 
 ### Tracking a specific tweet / article
 

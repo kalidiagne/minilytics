@@ -36,6 +36,10 @@ const FILTER_LABELS: Record<string, { label: string; dim: string }> = {
   entry_page: { label: 'Entry page', dim: 'entry_page' },
   hostname: { label: 'Hostname', dim: 'hostname' },
   goal: { label: 'Completed goal', dim: 'goal' },
+  click: { label: 'Clicked', dim: 'click' },
+  form: { label: 'Used form', dim: 'form' },
+  error: { label: 'Hit error', dim: 'error' },
+  duration: { label: 'Time spent', dim: 'duration' },
 };
 
 export function Dashboard({ siteId }: { siteId: string }) {
@@ -197,9 +201,19 @@ export function Dashboard({ siteId }: { siteId: string }) {
               { label: 'Page', dim: 'page', filter: 'page' },
               { label: 'Entry page', dim: 'entry_page', filter: 'entry_page' },
               { label: 'Exit link', dim: 'exit_link' },
+              { label: 'Time spent', dim: 'duration', filter: 'duration' },
               { label: 'Hostname', dim: 'hostname', filter: 'hostname' },
             ]}
           />
+          <div className="mt-5">
+            <Panel
+              tabs={[
+                { label: 'Clicks', dim: 'click', filter: 'click', empty: <TrackHint what="clicks" /> },
+                { label: 'Forms', dim: 'form', filter: 'form', empty: <TrackHint what="forms" /> },
+                { label: 'Errors', dim: 'error', filter: 'error', empty: <TrackHint what="errors" /> },
+              ]}
+            />
+          </div>
           <div className="mt-5">
             <GoalsPanel
               totalVisitors={overview?.current.visitors ?? 0}
@@ -249,5 +263,17 @@ function Group({ title, children }: { title: string; children: React.ReactNode }
       <h2 className="mb-3 text-sm font-semibold text-stone-500">{title}</h2>
       {children}
     </section>
+  );
+}
+
+/** Empty state for opt-in interaction tracking. Rage clicks are always on, so "clicks" can fill without it. */
+function TrackHint({ what }: { what: 'clicks' | 'forms' | 'errors' }) {
+  return (
+    <>
+      No {what} in this period.
+      <br />
+      To record {what === 'clicks' ? 'every button click (rage clicks are always on)' : what === 'forms' ? 'form starts, sends and drop-offs' : 'JavaScript errors'}, add{' '}
+      <code className="rounded bg-stone-100 px-1 text-stone-600">data-track="clicks forms errors"</code> to your script tag.
+    </>
   );
 }

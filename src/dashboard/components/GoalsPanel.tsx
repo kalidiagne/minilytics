@@ -7,10 +7,22 @@ import { displayName } from '../../shared/names';
 import { useDash } from '../lib/context';
 import { countryName, fmtAgo, fmtDateTime, fmtDuration, fmtNumber, fmtPaidIn, fmtPct, goalName } from '../lib/format';
 import { renderLabel } from './Panel';
+import { ExportMenu, type ExportItem } from './ExportMenu';
+import { SortTh } from './SortTh';
+import type { Dir } from '../lib/sort';
 import { useApi } from '../lib/useApi';
 import { Avatar, BrowserIcon, DeviceIcon, Flag, OSIcon, SourceIcon } from './Icons';
 
-type Tab = 'goal' | 'funnel' | 'user' | 'journey';
+type Tab = 'goal' | 'funnel' | 'flow' | 'user' | 'journey';
+
+/** Every CSV the visitor-level tabs offer. */
+const VISITOR_EXPORTS: ExportItem[] = [
+  { label: 'User paths', hint: 'One row per visit, with every page, goal and exit in order', params: { kind: 'paths' } },
+  { label: 'Visitors', hint: 'One row per visitor: visits, pages, time, spend', params: { kind: 'visitors' } },
+  { label: 'Visits', hint: 'One row per visit: source, campaign, location, device, engaged time', params: { kind: 'sessions' } },
+  { label: 'All events', hint: 'Every pageview, goal, click, form and error, with time on page and scroll', params: { kind: 'events' } },
+  { label: 'Top paths', hint: 'The most common page sequences', params: { kind: 'flows', depth: 4 } },
+];
 
 export function GoalsPanel({
   totalVisitors,
@@ -28,7 +40,8 @@ export function GoalsPanel({
   const [pref, setTab] = usePref<Tab>('ml_tab_goals', 'goal');
   const [search, setSearch] = useState('');
   // Journey lists who paid; without a payment source it can only ever be empty.
-  const tabs = paid ? (['goal', 'funnel', 'user', 'journey'] as const) : (['goal', 'funnel', 'user'] as const);
+  const tabs = paid ? (['goal', 'funnel', 'flow', 'user', 'journey'] as const) : (['goal', 'funnel', 'flow', 'user'] as const);
+  const { site, q } = useDash();
   const tab: Tab = !paid && pref === 'journey' ? 'goal' : pref;
   return (
     <div className="card min-w-0 p-4">
@@ -36,16 +49,25 @@ export function GoalsPanel({
         <div className="tabs">
           {tabs.map((t) => (
             <button key={t} className={`tab capitalize ${tab === t ? 'tab-active' : ''}`} onClick={() => setTab(t)}>
-              {t === 'journey' ? 'Journey' : t === 'user' ? 'Users' : t === 'goal' ? 'Goals' : 'Funnel'}
+              {t === 'journey' ? 'Journey' : t === 'user' ? 'Users' : t === 'goal' ? 'Goals' : t === 'flow' ? 'Paths' : 'Funnel'}
             </button>
           ))}
         </div>
-        {(tab === 'user' || tab === 'journey') && (
-          <input className="input sm:max-w-[220px]" placeholder="Search…" value={search} onChange={(e) => setSearch(e.target.value)} />
-        )}
+        <div className="flex items-center gap-2 max-sm:w-full">
+          {(tab === 'user' || tab === 'journey') && (
+            <input className="input sm:max-w-[220px]" placeholder="Search…" value={search} onChange={(e) => setSearch(e.target.value)} />
+          )}
+          <ExportMenu
+            siteId={site.id}
+            q={q}
+            items={tab === 'goal' ? [{ label: 'Goals', hint: 'Visitors, completions and revenue per goal', params: { kind: 'breakdown', dim: 'goal' } }, ...VISITOR_EXPORTS] : VISITOR_EXPORTS}
+            className="shrink-0 max-sm:ml-auto"
+          />
+        </div>
       </div>
       {tab === 'goal' && <Goals totalVisitors={totalVisitors} prevVisitors={prevVisitors} paid={paid} pins={pins} setPins={setPins} />}
       {tab === 'funnel' && <Funnels />}
+      {tab === 'flow' && <Flows onFunnel={() => setTab('funnel')} />}
       {tab === 'user' && <Users search={search} />}
       {tab === 'journey' && <Journey search={search} />}
     </div>
@@ -670,7 +692,10 @@ function Journey({ search }: { search: string }) {
 function Users({ search }: { search: string }) {
   const { site, q, reloadKey, money, openVisitor } = useDash();
   const [all, setAll] = useState(false);
-  const { data } = useApi<any[]>(`/api/sites/${site.id}/visitors?${qs(q)}`, reloadKey);
+  // Sorted on the server, so "most time spent" means the top 200 of the whole period, not of the latest 200.
+  const [sort, setSort] = usePref<{ key: string; dir: Dir }>('ml_users_sort', { key: 'last_seen', dir: 'desc' });
+  const onSort = (key: string) => setSort((s) => (s.key === key ? { key, dir: s.dir === 'asc' ? 'desc' : 'asc' } : { key, dir: 'desc' }));
+  const { data, loading } = useApi<any[]>(`/api/sites/${site.id}/visitors?${qs(q, { sort: sort.key, dir: sort.dir })}`, reloadKey);
   if (!data) return <div className="h-40 animate-pulse" />;
   if (!data.length) return <div className="p-8 text-center text-sm text-stone-500">No visitors in this period.</div>;
   const rows = data.filter((r) => matches(r, search)).slice(0, all || search ? undefined : 10);
@@ -700,17 +725,17 @@ function Users({ search }: { search: string }) {
           />
         ))}
       </ul>
-      <div className="overflow-x-auto max-sm:hidden">
+      <div className={`overflow-x-auto transition-opacity max-sm:hidden ${loading ? 'opacity-50' : ''}`} aria-busy={loading}>
       <table className="w-full min-w-[720px] text-[15px]">
         <thead>
           <tr className="text-left text-sm text-stone-500">
             <th className="px-3 pb-3 font-medium">Visitor</th>
             <th className="pb-3 font-medium">Source</th>
-            <th className="pb-3 text-right font-medium">Visits</th>
-            <th className="pb-3 text-right font-medium">Pages</th>
-            <th className="pb-3 text-right font-medium">Time</th>
-            <th className="pb-3 text-right font-medium">Spent</th>
-            <th className="px-3 pb-3 text-right font-medium">Last seen</th>
+            <SortTh label="Visits" col="sessions" sort={sort} onSort={onSort} className="pb-3" />
+            <SortTh label="Pages" col="pageviews" sort={sort} onSort={onSort} className="pb-3" />
+            <SortTh label="Time spent" col="duration" sort={sort} onSort={onSort} className="pb-3" />
+            <SortTh label="Spent" col="spent" sort={sort} onSort={onSort} className="pb-3" />
+            <SortTh label="Last seen" col="last_seen" sort={sort} onSort={onSort} className="px-3 pb-3" />
           </tr>
         </thead>
         <tbody>
@@ -745,6 +770,92 @@ function Users({ search }: { search: string }) {
       </table>
       </div>
       {!search && <ShowAll total={data.length} shown={all ? data.length : 10} onClick={() => setAll(true)} />}
+    </div>
+  );
+}
+
+interface FlowsData {
+  total: number;
+  flows: { steps: string[]; sessions: number }[];
+}
+
+/** The most common page sequences from the start of a visit. Clicking a first step filters the dashboard to that entry page. */
+function Flows({ onFunnel }: { onFunnel: () => void }) {
+  const { site, q, reloadKey, addFilter } = useDash();
+  const [depth, setDepth] = usePref('ml_flow_depth', 3);
+  const [saving, setSaving] = useState<number | null>(null);
+  const trackAsFunnel = async (i: number, steps: string[]) => {
+    setSaving(i);
+    try {
+      await api(`/api/sites/${site.id}/funnels`, {
+        method: 'POST',
+        json: { name: steps.join(' → ').slice(0, 100), steps: steps.map((value) => ({ type: 'page', value })) },
+      });
+      onFunnel();
+    } finally {
+      setSaving(null);
+    }
+  };
+  const { data } = useApi<FlowsData>(`/api/sites/${site.id}/flows?${qs(q, { depth, limit: 25 })}`, reloadKey);
+  if (!data) return <div className="h-40 animate-pulse" />;
+  const max = Math.max(1, ...data.flows.map((f) => f.sessions));
+  return (
+    <div>
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-sm text-stone-500">
+        <span>
+          Most common paths from the first page of a visit{data.total ? ` · ${fmtNumber(data.total)} visits` : ''}. Click a page to see only the visits
+          that went through it.
+        </span>
+        <label className="flex items-center gap-2">
+          Steps
+          <select className="input w-auto py-1" value={depth} onChange={(e) => setDepth(Number(e.target.value))}>
+            {[2, 3, 4, 5, 6].map((n) => (
+              <option key={n} value={n}>
+                {n}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      {!data.flows.length && <div className="p-8 text-center text-sm text-stone-500">No visits in this period.</div>}
+      <ol className="space-y-1.5">
+        {data.flows.map((f, i) => (
+          <li key={i} className="group relative overflow-hidden rounded-lg px-3 py-2">
+            <div className="absolute inset-y-0 left-0 rounded-lg bg-indigo-50/70" style={{ width: `${(f.sessions / max) * 100}%` }} aria-hidden="true" />
+            <div className="relative flex items-center gap-3">
+              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1 text-sm">
+                {f.steps.map((st, j) => (
+                  <Fragment key={j}>
+                    {j > 0 && <span className="text-stone-400" aria-hidden="true">→</span>}
+                    <button
+                      className={`rounded-md px-1.5 py-0.5 [overflow-wrap:anywhere] hover:underline ${j === 0 ? 'bg-surface font-medium shadow-card' : 'bg-surface/70'}`}
+                      title={j === 0 ? 'Show only visits that landed here' : 'Show only visits that viewed this page'}
+                      onClick={() => addFilter(j === 0 ? 'entry_page' : 'page', st)}
+                    >
+                      {st}
+                    </button>
+                  </Fragment>
+                ))}
+                {f.steps.length < depth && <span className="text-xs text-stone-400">→ left</span>}
+              </div>
+              {f.steps.length >= 2 && (
+                <button
+                  className="btn shrink-0 px-2 py-1 text-xs opacity-60 transition-opacity focus:opacity-100 group-hover:opacity-100 max-sm:hidden"
+                  disabled={saving !== null}
+                  onClick={() => trackAsFunnel(i, f.steps)}
+                  title="Save this path as a funnel to see how many visitors complete each step"
+                >
+                  {saving === i ? 'Saving…' : 'Track as funnel'}
+                </button>
+              )}
+              <div className="shrink-0 text-right text-sm tabular-nums">
+                <span className="font-semibold">{fmtNumber(f.sessions)}</span>
+                <span className="ml-2 text-xs text-stone-500">{data.total ? fmtPct(f.sessions / data.total, 1) : ''}</span>
+              </div>
+            </div>
+          </li>
+        ))}
+      </ol>
     </div>
   );
 }

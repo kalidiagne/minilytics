@@ -9,8 +9,14 @@ import { isBot, parseUA } from './lib/ua';
 import { FLAG_BURST_SQL } from './stats';
 import { creditedSessionSql, dodoProductOfLink, learnDodoProducts } from './payments';
 
-const TYPES = new Set(['pageview', 'goal', 'outbound', 'ping', 'identify']);
+const TYPES = new Set(['pageview', 'goal', 'outbound', 'ping', 'identify', 'click', 'form', 'error']);
 const MAX_PING_MS = 10 * 60_000;
+/** Interactions the tracker reports when the site opts in (data-track="clicks forms errors"); rage clicks always. */
+const INTERACTIONS: Record<string, Set<string>> = {
+  click: new Set(['auto', 'rage', 'dead']),
+  form: new Set(['start', 'submit', 'abandon']),
+  error: new Set(['js']),
+};
 
 interface Payload {
   w: string;
@@ -25,6 +31,10 @@ interface Payload {
   n?: string;
   p?: Record<string, unknown>;
   d?: number;
+  /** Ping: deepest scroll reached on the page, 0-100. */
+  sd?: number;
+  /** Click / form / error: which kind (see INTERACTIONS). */
+  k?: string;
 }
 
 const clip = (s: unknown, n = 255): string | null =>
@@ -53,6 +63,13 @@ export function belongsTo(hostname: string, domain: string): boolean {
 }
 
 const MAX_BODY = 8192;
+
+/** Binds: engaged ms, scroll (0-100 or NULL to leave it), site id, session id, path. */
+export const PING_EVENT_SQL = `UPDATE events SET engaged_ms = COALESCE(engaged_ms, 0) + ?1,
+    scroll = CASE WHEN ?2 IS NULL THEN scroll ELSE MAX(COALESCE(scroll, 0), ?2) END
+  WHERE id = (SELECT MAX(id) FROM events WHERE site_id = ?3 AND session_id = ?4 AND type = 'pageview' AND path = ?5)`;
+// MAX(id), not ORDER BY ts: ordering by time makes SQLite walk the whole site's (site_id, ts) index instead of this visit's
+// few rows (events_session). Ids only grow, so the highest is the latest view.
 
 export async function handleEvent(c: Context<AppEnv>) {
   // Turn big bodies away before reading them into memory.
@@ -185,10 +202,29 @@ export async function ingest(
 
   if (t === 'ping') {
     const ms = Math.max(0, Math.min(MAX_PING_MS, Math.round(Number(body.d) || 0)));
-    await db
-      .prepare('UPDATE sessions SET duration = duration + ?, last_seen_at = ? WHERE site_id = ? AND id = ?')
-      .bind(ms, now, site.id, sid)
-      .run();
+    const sd = body.sd === undefined || body.sd === null ? null : Number(body.sd);
+    const scroll = sd === null || !Number.isFinite(sd) ? null : Math.max(0, Math.min(100, Math.round(sd)));
+    await db.batch([
+      db.prepare('UPDATE sessions SET duration = duration + ?, last_seen_at = ? WHERE site_id = ? AND id = ?').bind(ms, now, site.id, sid),
+      // The same time, and the scroll depth, on the page it was spent on: the latest view of that path in this visit.
+      db.prepare(PING_EVENT_SQL).bind(ms, scroll, site.id, sid, path),
+    ]);
+    return;
+  }
+
+  if (INTERACTIONS[t]) {
+    const kind = typeof body.k === 'string' ? body.k : '';
+    if (!INTERACTIONS[t].has(kind)) return;
+    const name = clip(body.n, t === 'error' ? 200 : 120);
+    if (!name) return;
+    const props = JSON.stringify({ ...(body.p && typeof body.p === 'object' ? body.p : {}), k: kind }).slice(0, 1000);
+    // Interactions never open a visit on their own: without a pageview first they'd make blank sessions.
+    await db.batch([
+      db.prepare(`INSERT INTO events (site_id, session_id, visitor_id, ts, type, name, path, props)
+                  SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM sessions WHERE site_id = ? AND id = ?)`)
+        .bind(site.id, sid, vid, now, t, name, path, props, site.id, sid),
+      db.prepare('UPDATE sessions SET last_seen_at = MAX(last_seen_at, ?) WHERE site_id = ? AND id = ?').bind(now, site.id, sid),
+    ]);
     return;
   }
 

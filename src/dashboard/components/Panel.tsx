@@ -1,8 +1,11 @@
 import { useMemo, useState, type ReactNode } from 'react';
+import { useSort } from '../lib/sort';
+import { ExportMenu } from './ExportMenu';
+import { SortTh } from './SortTh';
 import { usePref } from '../lib/prefs';
 import { qs, type BreakdownRow } from '../lib/api';
 import { useDash } from '../lib/context';
-import { countryName, fmtNumber, fmtPct } from '../lib/format';
+import { countryName, fmtDuration, fmtNumber, fmtPct } from '../lib/format';
 import { useApi } from '../lib/useApi';
 import { BrowserIcon, ChannelIcon, DeviceIcon, Favicon, Flag, OSIcon, SourceIcon } from './Icons';
 import { Modal } from './Modal';
@@ -12,10 +15,12 @@ export interface TabDef {
   dim: string;
   /** Session filter applied when a row is clicked (omit for non-filterable tabs). */
   filter?: string;
+  /** Shown instead of "No data for this period". */
+  empty?: ReactNode;
 }
 
 /** How each dimension's label and icon are shown. */
-export function renderLabel(dim: string, row: Pick<BreakdownRow, 'label' | 'extra'>): ReactNode {
+export function renderLabel(dim: string, row: Pick<BreakdownRow, 'label' | 'extra' | 'kind'>): ReactNode {
   const l = row.label;
   const text = (s: ReactNode) => <span className="truncate">{s}</span>;
   switch (dim) {
@@ -88,14 +93,59 @@ export function renderLabel(dim: string, row: Pick<BreakdownRow, 'label' | 'extr
         </>
       );
     }
+    case 'click':
+    case 'form':
+    case 'error':
+      return (
+        <>
+          {row.kind && row.kind !== 'auto' && row.kind !== 'js' && <KindBadge kind={row.kind} />}
+          {text(l ?? <span className="text-stone-400">(none)</span>)}
+        </>
+      );
     default:
       return text(l ?? <span className="text-stone-400">(none)</span>);
   }
 }
 
+const KIND_STYLE: Record<string, string> = {
+  rage: 'bg-red-50 text-red-700',
+  dead: 'bg-amber-50 text-amber-800',
+  abandon: 'bg-amber-50 text-amber-800',
+  submit: 'bg-emerald-50 text-emerald-700',
+  start: 'bg-stone-100 text-stone-600',
+};
+const KIND_HELP: Record<string, string> = {
+  rage: 'Clicked 3+ times in a row on the same spot: often something that looks clickable but is slow or broken',
+  dead: 'Nothing on the page changed within 1 second of the click',
+  abandon: 'Started filling in the form, then left without sending it',
+  submit: 'Form sent',
+  start: 'Started filling in the form',
+};
+export function KindBadge({ kind }: { kind: string }) {
+  return (
+    <span className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${KIND_STYLE[kind] ?? 'bg-stone-100 text-stone-600'}`} title={KIND_HELP[kind]}>
+      {kind}
+    </span>
+  );
+}
+
+/** Same buckets as the server's DURATION_BUCKETS (stats.ts). */
+const DURATION_ORDER = ['0-10s', '10-30s', '30s-1m', '1-3m', '3-10m', '10m+'];
+
+/** Dimensions whose rows are interactions, not visits: no revenue, and the count is events. */
+const INTERACTION_DIMS = new Set(['click', 'form', 'error']);
+const NO_REVENUE_SORT = new Set([...INTERACTION_DIMS, 'duration']);
+
 function Bars({ rows, dim, tab, sort, limit, onPick }: { rows: BreakdownRow[]; dim: string; tab: TabDef; sort: 'visitors' | 'revenue'; limit?: number; onPick?: (r: BreakdownRow) => void }) {
   const { money } = useDash();
-  const sorted = useMemo(() => [...rows].sort((a, b) => (b[sort] ?? 0) - (a[sort] ?? 0) || b.visitors - a.visitors), [rows, sort]);
+  // Time-spent buckets read best in their own order (short to long).
+  const sorted = useMemo(
+    () =>
+      dim === 'duration'
+        ? [...rows].sort((a, b) => DURATION_ORDER.indexOf(a.label ?? '') - DURATION_ORDER.indexOf(b.label ?? ''))
+        : [...rows].sort((a, b) => (b[sort] ?? 0) - (a[sort] ?? 0) || b.visitors - a.visitors),
+    [rows, sort, dim],
+  );
   const shown = limit ? sorted.slice(0, limit) : sorted;
   const maxV = Math.max(1, ...rows.map((r) => r.visitors));
   const maxR = Math.max(1, ...rows.map((r) => r.revenue));
@@ -126,6 +176,10 @@ function Bars({ rows, dim, tab, sort, limit, onPick }: { rows: BreakdownRow[]; d
               <div className="mb-1 truncate font-medium">{r.label ?? '(none)'}</div>
               <div className="flex justify-between"><span className="text-stone-400">Visitors</span>{fmtNumber(r.visitors)}</div>
               {r.pageviews !== undefined && dim === 'page' && <div className="flex justify-between"><span className="text-stone-400">Pageviews</span>{fmtNumber(r.pageviews)}</div>}
+              {dim === 'page' && r.engaged != null && <div className="flex justify-between"><span className="text-stone-400">Avg time on page</span>{fmtDuration(r.engaged)}</div>}
+              {dim === 'page' && r.scroll != null && <div className="flex justify-between"><span className="text-stone-400">Avg scroll</span>{r.scroll}%</div>}
+              {INTERACTION_DIMS.has(dim) && r.pageviews !== undefined && <div className="flex justify-between"><span className="text-stone-400">Times</span>{fmtNumber(r.pageviews)}</div>}
+              {INTERACTION_DIMS.has(dim) && r.extra && <div className="flex justify-between gap-2"><span className="text-stone-400">Page</span><span className="truncate">{r.extra}</span></div>}
               <div className="flex justify-between"><span className="text-stone-400">Revenue</span>{money(r.revenue)}</div>
               <div className="flex justify-between"><span className="text-stone-400">Customers</span>{r.customers}</div>
               <div className="flex justify-between"><span className="text-stone-400">Conversion</span>{r.visitors ? fmtPct(r.customers / r.visitors, 1) : '—'}</div>
@@ -166,52 +220,102 @@ export function Panel({ tabs }: { tabs: TabDef[] }) {
             </button>
           ))}
         </div>
-        <button
-          className="flex shrink-0 items-center gap-1.5 px-2 text-xs font-semibold text-zinc-600 hover:text-zinc-900 transition-colors"
-          onClick={() => setSort((s) => (s === 'visitors' ? 'revenue' : 'visitors'))}
-          title="Sort by visitors or revenue"
-        >
-          <span>{sort === 'visitors' ? 'Visitors' : 'Revenue'}</span>
-          <span className="text-zinc-400">↕</span>
-        </button>
+        {/* Interactions earn nothing and time-spent buckets keep their own order: no revenue sort there. */}
+        {!NO_REVENUE_SORT.has(active) && (
+          <button
+            className="flex shrink-0 items-center gap-1.5 px-2 text-xs font-semibold text-zinc-600 hover:text-zinc-900 transition-colors"
+            onClick={() => setSort((s) => (s === 'visitors' ? 'revenue' : 'visitors'))}
+            title="Sort by visitors or revenue"
+          >
+            <span>{sort === 'visitors' ? 'Visitors' : 'Revenue'}</span>
+            <span className="text-zinc-400">↕</span>
+          </button>
+        )}
       </div>
       <div className={`flex-1 ${loading && !data ? 'animate-pulse' : ''}`}>
         {error && <p className="p-3 text-xs text-red-600">{error}</p>}
-        {data && data.length === 0 && <p className="p-6 text-center text-xs text-zinc-400">No data for this period</p>}
-        {data && <Bars rows={data} dim={active} tab={tab} sort={sort} limit={10} onPick={pick} />}
+        {data && data.length === 0 && <p className="p-6 text-center text-xs text-zinc-400">{tab.empty ?? 'No data for this period'}</p>}
+        {data && <Bars rows={data} dim={active} tab={tab} sort={NO_REVENUE_SORT.has(active) ? 'visitors' : sort} limit={10} onPick={pick} />}
       </div>
+      {data && data.length > 0 && data.length <= 10 && (
+        <button className="mx-auto mt-3 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400 hover:text-zinc-800 transition-colors" onClick={() => setDetails(true)}>
+          Details →
+        </button>
+      )}
       {data && data.length > 10 && (
         <button className="mx-auto mt-3 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400 hover:text-zinc-800 transition-colors" onClick={() => setDetails(true)}>
           Show all ({data.length}) →
         </button>
       )}
       <Modal open={details} onClose={() => setDetails(false)} title={tab.label} width="max-w-3xl">
-        <input className="input mb-4" placeholder="Search…" value={search} onChange={(e) => setSearch(e.target.value)} autoFocus />
-        <div className="overflow-x-auto">
-          <table className="w-full text-xs">
-            <thead>
-              <tr className="border-b border-zinc-100 text-left text-zinc-400 font-medium pb-2">
-                <th className="pb-2 font-medium">{tab.label}</th>
-                <th className="pb-2 text-right font-medium">Visitors</th>
-                <th className="pb-2 text-right font-medium">Revenue</th>
-                <th className="pb-2 text-right font-medium">Conv.</th>
-                <th className="pb-2 text-right font-medium">Rev/visitor</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filtered.map((r, i) => (
-                <tr key={i} className={`border-b border-zinc-50 transition-colors ${tab.filter ? 'cursor-pointer hover:bg-zinc-50/80' : ''}`} onClick={() => pick(r)}>
-                  <td className="max-w-[320px] py-2.5 font-medium text-zinc-800"><div className="flex min-w-0 items-center gap-2">{renderLabel(active, r)}</div></td>
-                  <td className="py-2.5 text-right font-medium text-zinc-600">{fmtNumber(r.visitors)}</td>
-                  <td className="py-2.5 text-right font-semibold text-emerald-600">{money(r.revenue)}</td>
-                  <td className="py-2.5 text-right text-zinc-500">{r.visitors ? fmtPct(r.customers / r.visitors, 1) : '—'}</td>
-                  <td className="py-2.5 text-right text-zinc-500">{r.visitors ? money(r.revenue / r.visitors) : '—'}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+        <div className="mb-4 flex items-center gap-2">
+          <input className="input" placeholder="Search…" value={search} onChange={(e) => setSearch(e.target.value)} autoFocus />
+          <ExportMenu siteId={site.id} q={q} items={[{ label: tab.label, params: { kind: 'breakdown', dim: active } }]} className="shrink-0" />
         </div>
+        <DetailsTable rows={filtered} dim={active} tab={tab} money={money} onPick={pick} />
       </Modal>
+    </div>
+  );
+}
+
+/** The "Show all" table: every column sortable from its header. */
+function DetailsTable({
+  rows,
+  dim,
+  tab,
+  money,
+  onPick,
+}: {
+  rows: BreakdownRow[];
+  dim: string;
+  tab: TabDef;
+  money: (minor: number, compact?: boolean) => string;
+  onPick: (r: BreakdownRow) => void;
+}) {
+  const interactions = INTERACTION_DIMS.has(dim);
+  const page = dim === 'page';
+  const { sorted, sort, toggle } = useSort(rows, { key: 'visitors', dir: 'desc' }, (r, k) =>
+    k === 'conv' ? (r.visitors ? r.customers / r.visitors : null) : k === 'rpv' ? (r.visitors ? r.revenue / r.visitors : null) : (r as any)[k],
+  );
+  const th = (label: string, col: string, text?: boolean) => (
+    <SortTh label={label} col={col} sort={sort} onSort={toggle} text={text} align={text ? 'left' : 'right'} className="pb-2" />
+  );
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full text-xs">
+        <thead>
+          <tr className="border-b border-zinc-100 text-zinc-400">
+            {th(tab.label, 'label', true)}
+            {interactions && th('Kind', 'kind', true)}
+            {th('Visitors', 'visitors')}
+            {(page || interactions) && th(interactions ? 'Times' : 'Views', 'pageviews')}
+            {page && th('Avg time', 'engaged')}
+            {page && th('Scroll', 'scroll')}
+            {interactions && th('Page', 'extra', true)}
+            {!interactions && th('Revenue', 'revenue')}
+            {!interactions && th('Conv.', 'conv')}
+            {!interactions && th('Rev/visitor', 'rpv')}
+          </tr>
+        </thead>
+        <tbody>
+          {sorted.map((r, i) => (
+            <tr key={i} className={`border-b border-zinc-50 transition-colors ${tab.filter ? 'cursor-pointer hover:bg-zinc-50/80' : ''}`} onClick={() => onPick(r)}>
+              <td className="max-w-[320px] py-2.5 font-medium text-zinc-800">
+                <div className="flex min-w-0 items-center gap-2">{renderLabel(dim, interactions ? { ...r, kind: null } : r)}</div>
+              </td>
+              {interactions && <td className="py-2.5">{r.kind ? <KindBadge kind={r.kind} /> : null}</td>}
+              <td className="py-2.5 text-right font-medium text-zinc-600">{fmtNumber(r.visitors)}</td>
+              {(page || interactions) && <td className="py-2.5 text-right text-zinc-500">{fmtNumber(r.pageviews ?? 0)}</td>}
+              {page && <td className="py-2.5 text-right text-zinc-500">{r.engaged == null ? '—' : fmtDuration(r.engaged)}</td>}
+              {page && <td className="py-2.5 text-right text-zinc-500">{r.scroll == null ? '—' : `${r.scroll}%`}</td>}
+              {interactions && <td className="max-w-[200px] truncate py-2.5 text-zinc-500">{r.extra}</td>}
+              {!interactions && <td className="py-2.5 text-right font-semibold text-emerald-600">{money(r.revenue)}</td>}
+              {!interactions && <td className="py-2.5 text-right text-zinc-500">{r.visitors ? fmtPct(r.customers / r.visitors, 1) : '—'}</td>}
+              {!interactions && <td className="py-2.5 text-right text-zinc-500">{r.visitors ? money(r.revenue / r.visitors) : '—'}</td>}
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   );
 }
