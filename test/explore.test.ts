@@ -233,7 +233,7 @@ describe('csv export', () => {
     const fl = parseCsv(await readAll(csvStream(exportPager(ctx(), { kind: 'flows' }))));
     expect(fl[1]).toEqual(['1', '1', '1', '1', '/x,y']);
     expect(() => exportPager(ctx(), { kind: 'nope' })).toThrow(/unknown export/);
-    await expect(readAll(csvStream(exportPager(ctx(), { kind: 'breakdown', dim: 'nope' })))).rejects.toThrow(/unknown dimension/);
+    expect(() => exportPager(ctx(), { kind: 'breakdown', dim: 'nope' })).toThrow(/unknown dimension/);
   });
 });
 
@@ -273,5 +273,27 @@ describe('drill-down filters', () => {
     expect(await ids({ duration: '10m+' })).toEqual(['v-b']);
     expect(await ids({ duration: '0-10s' })).toEqual(['v-a', 'v-c']);
     expect(await ids({ error: 'nope' })).toEqual([]);
+  });
+});
+
+describe('review fixes', () => {
+  it('keeps interaction props valid JSON whatever the tracker sends', async () => {
+    const { send, raw, ctx } = setup();
+    await send('a', T0, 'pageview', '/');
+    await send('a', T0 + 1, 'ping', '/', { d: 5000 });
+    await send('a', T0 + 5, 'click', '/', { k: 'auto', n: 'Big', p: { s: 'x'.repeat(5000), junk: 'y'.repeat(5000), l: 'nope' } });
+    const props = (raw.prepare("SELECT props FROM events WHERE type = 'click'").get() as any).props;
+    expect(JSON.parse(props)).toEqual({ k: 'auto', s: 'x'.repeat(100) });
+    expect((await breakdown(ctx(), 'click'))[0]).toMatchObject({ label: 'Big', kind: 'auto' });
+  });
+
+  it('a reloaded page keeps its time in the paths export', async () => {
+    const { send, ctx } = setup();
+    await send('a', T0, 'pageview', '/a');
+    await send('a', T0 + 1000, 'pageview', '/a');
+    await send('a', T0 + 2000, 'ping', '/a', { d: 30_000 });
+    await send('a', T0 + 3000, 'pageview', '/b');
+    const [head, row] = parseCsv(await readAll(csvStream(exportPager(ctx(), { kind: 'paths' }))));
+    expect(row[head.indexOf('path')]).toBe('/a (30s) > /b');
   });
 });

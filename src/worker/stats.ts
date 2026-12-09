@@ -322,6 +322,10 @@ export interface BreakdownRow {
   kind?: string | null;
 }
 
+/** Every dimension breakdown() answers. */
+export const isBreakdownDim = (dim: string) =>
+  !!SESSION_DIMS[dim] || ['page', 'exit_link', 'goal', 'click', 'form', 'error'].includes(dim);
+
 export async function breakdown(ctx: Ctx, dim: string, limit = 100): Promise<BreakdownRow[]> {
   const { db } = ctx;
   const lim = Math.max(1, Math.min(500, limit));

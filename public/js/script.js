@@ -150,7 +150,7 @@
   function pageview() {
     var page = loc.pathname + loc.search;
     if (page === lastPage) return;
-    if (lastPage !== null) flushTime(false);
+    if (lastPage !== null) { flushTime(false); abandonForms(true); }
     lastPage = page;
     pageUrl = cleanUrl(loc.href);
     maxScroll = 0; sentScroll = 0; perPage = {};
@@ -174,6 +174,7 @@
   // who went to a checkout and pressed Back would be invisible. Count the return as a pageview.
   w.addEventListener('pageshow', function (e) {
     if (!e.persisted) return;
+    flushTime(false);
     lastPage = null;
     if (d.visibilityState === 'visible') visibleSince = Date.now();
     pageview();
@@ -222,17 +223,19 @@
     later(type, { k: kind, n: name, p: p });
   }
   var CLICKABLE = 'button, a[href], [role="button"], [role="link"], [role="tab"], [role="menuitem"], input[type="submit"], input[type="button"], summary, [onclick], [data-ml-goal]';
-  var clicks = [];
+  var clicks = [], raged = 0;
   function onRage(e) {
     var now = Date.now();
     clicks.push({ t: now, x: e.clientX, y: e.clientY });
     while (clicks.length && now - clicks[0].t > 800) clicks.shift();
     var near = 0;
     for (var i = 0; i < clicks.length; i++) if (Math.abs(clicks[i].x - e.clientX) < 30 && Math.abs(clicks[i].y - e.clientY) < 30) near++;
-    if (near === 3 && !capped('rage', 5)) {
+    // Once per burst: a burst ends after 800ms without a click.
+    if (near >= 3 && now - raged > 800 && !capped('rage', 5)) {
       var el = e.target.closest ? (e.target.closest(CLICKABLE) || e.target) : e.target;
       interaction('click', 'rage', labelOf(el), { s: selectorOf(el) });
     }
+    if (near >= 3) raged = now;
   }
   var watching = [];
   function watchDead(el) {
@@ -264,19 +267,22 @@
   }
   function formState(f) {
     for (var i = 0; i < forms.length; i++) if (forms[i].f === f) return forms[i];
-    var st = { f: f, name: formName(f), started: false, done: false, field: null };
+    var st = { f: f, name: formName(f), started: false, done: false, field: null, url: cleanUrl(loc.href) };
     forms.push(st);
     return st;
   }
-  function abandonForms() {
+  // At page exit every started form; on an app navigation only forms no longer on the page (then they're forgotten).
+  function abandonForms(gone) {
     for (var i = 0; i < forms.length; i++) {
       var st = forms[i];
+      if (gone && d.documentElement.contains(st.f)) continue;
       if (st.started && !st.done) {
         st.done = true;
         // Field name only (never what was typed), to see where people gave up.
-        held.push({ t: 'form', b: { k: 'abandon', n: st.name, p: st.field ? { f: st.field } : {}, u: cleanUrl(loc.href) } });
+        held.push({ t: 'form', b: { k: 'abandon', n: st.name, p: st.field ? { f: st.field } : {}, u: st.url } });
       }
     }
+    if (gone) forms = forms.filter(function (x) { return d.documentElement.contains(x.f); });
   }
   if (tracks('forms')) {
     d.addEventListener('focusin', function (e) {
@@ -397,7 +403,7 @@
   function api(cmd, a, b) {
     if (cmd === 'goal' || cmd === 'track') goal(a, b);
     else if (cmd === 'identify' && a) send('identify', { p: { user_id: a.user_id || a.id, email: a.email, name: a.name } });
-    else if (cmd === 'pageview') { lastPage = null; pageview(); }
+    else if (cmd === 'pageview') { flushTime(false); lastPage = null; pageview(); }
   }
   api.attribution = attribution;
   w.minilytics = api;

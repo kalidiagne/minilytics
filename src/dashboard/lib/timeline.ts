@@ -41,7 +41,7 @@ export type Step = {
 };
 
 /** Steps that happen on a page without leaving it: they don't end the time spent on it. */
-export const ON_PAGE = new Set(['click', 'form', 'error', 'goal']);
+export const ON_PAGE = new Set(['click', 'form', 'error']);
 
 function kindOf(props: string | null | undefined): string | null {
   if (!props) return null;

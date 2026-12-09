@@ -217,7 +217,16 @@ export async function ingest(
     if (!INTERACTIONS[t].has(kind)) return;
     const name = clip(body.n, t === 'error' ? 200 : 120);
     if (!name) return;
-    const props = JSON.stringify({ ...(body.p && typeof body.p === 'object' ? body.p : {}), k: kind }).slice(0, 1000);
+    // Only the known fields, each clipped, so the JSON stays whole (cutting the string would break json_extract on it).
+    const p = body.p && typeof body.p === 'object' ? body.p : {};
+    const line = Number(p.l);
+    const props = JSON.stringify({
+      k: kind,
+      s: clip(p.s, 100) ?? undefined,
+      f: clip(p.f, 64) ?? undefined,
+      src: clip(p.src, 200) ?? undefined,
+      l: Number.isInteger(line) && line > 0 ? line : undefined,
+    });
     // Interactions never open a visit on their own: without a pageview first they'd make blank sessions.
     await db.batch([
       db.prepare(`INSERT INTO events (site_id, session_id, visitor_id, ts, type, name, path, props)

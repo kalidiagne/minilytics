@@ -1,5 +1,5 @@
 import { currencyDecimals } from './payments';
-import { breakdown, flows, notBot, sessionsWhere, filterSql, type Ctx } from './stats';
+import { breakdown, flows, isBreakdownDim, notBot, sessionsWhere, filterSql, type Ctx } from './stats';
 
 /** Stop here so one export can't use up the request's query budget or run for minutes. Narrow the dates for more. */
 export const MAX_EXPORT_ROWS = 250_000;
@@ -109,6 +109,7 @@ function pathsPager(ctx: Ctx): Pager {
     const rows = sess.results;
     if (rows.length) after = [rows[rows.length - 1].started_at, rows[rows.length - 1].id];
     const steps = new Map<string, string[]>();
+    const last = new Map<string, { type: string; path: string }>();
     for (const e of evs.results) {
       const list = steps.get(e.session_id) ?? [];
       const label =
@@ -119,8 +120,12 @@ function pathsPager(ctx: Ctx): Pager {
             : e.type === 'form'
               ? `form:${e.name}`
               : `exit:${e.name}`;
-      // A reload of the same page is one step.
-      if (list[list.length - 1]?.split(' (')[0] !== label.split(' (')[0] || e.type !== 'pageview') list.push(label);
+      // A reload of the same page is one step; it keeps the later view's time (pings credit the latest view).
+      const prev = last.get(e.session_id);
+      if (e.type === 'pageview' && prev && prev.type === 'pageview' && prev.path === e.path) {
+        if (e.engaged_ms) list[list.length - 1] = label;
+      } else list.push(label);
+      last.set(e.session_id, e);
       steps.set(e.session_id, list);
     }
     return {
@@ -191,6 +196,8 @@ export function exportPager(ctx: Ctx, o: ExportOptions): Pager {
       return visitorsPager(ctx);
     case 'breakdown': {
       const dim = o.dim ?? 'source';
+      // Checked now, so the request gets a 400 instead of a download that breaks after it started.
+      if (!isBreakdownDim(dim)) throw new Error(`unknown dimension ${dim}`);
       return onceOnly(async () => {
         const rows = await breakdown(ctx, dim, 500);
         const money = (n: number) => n / 10 ** currencyDecimals(ctx.site.currency);
