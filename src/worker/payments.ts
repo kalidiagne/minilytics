@@ -624,7 +624,8 @@ export async function handleGoalApi(c: Context<AppEnv>) {
   if (!s) return c.json({ error: 'visitor not found' }, 404);
   const now = Date.now();
   await c.env.DB.batch([
-    c.env.DB.prepare('UPDATE sessions SET goals = goals + 1 WHERE site_id = ? AND id = ?').bind(site.id, s.id),
+    // A server-side goal is something the visitor did (signed up, paid), so it counts as an action too.
+    c.env.DB.prepare('UPDATE sessions SET goals = goals + 1, actions = actions + 1 WHERE site_id = ? AND id = ?').bind(site.id, s.id),
     c.env.DB.prepare(
       "INSERT INTO events (site_id, session_id, visitor_id, ts, type, name, path, props) VALUES (?, ?, ?, ?, 'goal', ?, ?, ?)",
     ).bind(site.id, s.id, vid, now, name, s.exit_page, b?.props ? JSON.stringify(b.props).slice(0, 1000) : null),

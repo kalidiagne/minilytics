@@ -87,13 +87,12 @@ export const FLAG_BURST_SQL = `UPDATE sessions SET bot = 'burst'
     AND (SELECT COUNT(*) FROM sessions bb
          WHERE bb.site_id = ?1 AND bb.started_at BETWEEN ?2 - ${BURST_WINDOW_MS} AND ?2 AND ${BLANK('bb')}) >= ${BURST_MIN}`;
 
-/** Engaged time (ms) after which a datacenter visit counts as a person, e.g. someone on a VPN hosted in a cloud. */
-export const DATACENTER_ENGAGED_MS = 10_000;
-
 /** Leaves out likely bots (see migrations/0011_session_bot.sql and the scripts/backfill-*.sql files): a burst session while it
- * stays blank, a datacenter session unless it completed a goal or stayed engaged for 10s+, and every scanner or headless session. */
+ * stays blank, a datacenter session unless it acted (a goal right after a real click, tap or key press, or a server-side goal;
+ * see migrations/0016_session_actions.sql), and every scanner or headless session. Goals fired on page load and engaged time
+ * don't count for datacenter visits: a headless browser's tab is always visible and it triggers every page-load goal. */
 export const notBot = (a = 's') =>
-  `(${a}.bot IS NULL OR (${a}.bot = 'burst' AND NOT (${BLANK(a)})) OR (${a}.bot = 'datacenter' AND (${a}.goals > 0 OR ${a}.duration >= ${DATACENTER_ENGAGED_MS})))`;
+  `(${a}.bot IS NULL OR (${a}.bot = 'burst' AND NOT (${BLANK(a)})) OR (${a}.bot = 'datacenter' AND ${a}.actions > 0))`;
 export const EVENT_SESSION = `JOIN sessions s ON s.site_id = e.site_id AND s.id = e.session_id`;
 
 export interface Ctx {

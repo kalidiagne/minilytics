@@ -145,6 +145,14 @@
     if (d.visibilityState === 'visible' && pings < 30) { pings++; flushTime(false); }
   }, 60000);
 
+  // ---- did the visitor act on this page? A real click, tap or key press since the page was shown. Goals sent
+  // after one carry a: 1. Goals a page sends on load ("shown", "viewed") don't: headless browsers and AI agents
+  // trigger those too, so they don't prove a person is there (the server's datacenter filter relies on this).
+  var acted = false;
+  function act(e) { if (e.isTrusted !== false) acted = true; }
+  d.addEventListener('pointerdown', act, { capture: true, passive: true });
+  d.addEventListener('keydown', act, { capture: true, passive: true });
+
   // ---- pageviews (including single-page-app navigation)
   var lastPage = null, firstView = true, inflight = null, held = [];
   function pageview() {
@@ -152,6 +160,7 @@
     if (page === lastPage) return;
     if (lastPage !== null) { flushTime(false); abandonForms(true); }
     lastPage = page;
+    acted = false;
     pageUrl = cleanUrl(loc.href);
     maxScroll = 0; sentScroll = 0; perPage = {};
     pings = 0;
@@ -189,7 +198,7 @@
   function goal(name, props) {
     if (!name) return;
     pageview();
-    later('goal', { n: String(name).slice(0, 64), p: props || undefined });
+    later('goal', { n: String(name).slice(0, 64), p: props || undefined, a: acted ? 1 : undefined });
   }
   // Clicks, forms and errors wait for the pageview the same way (the server drops them without a visit).
   function later(type, payload) {
