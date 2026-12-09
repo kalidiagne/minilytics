@@ -11,6 +11,10 @@
   var cookieDomain = script.getAttribute('data-domain');
   // data-cookieless: nothing is stored in the browser; the server derives a daily visitor id instead.
   var cookieless = script.hasAttribute('data-cookieless');
+  // data-track="clicks forms errors": opt in to button/link clicks (with dead clicks), form starts/submits/abandons,
+  // and JavaScript errors. Rage clicks, engaged time and scroll depth are always on.
+  var track = ' ' + (script.getAttribute('data-track') || '').toLowerCase().replace(/[,\s]+/g, ' ') + ' ';
+  function tracks(f) { return track.indexOf(' ' + f + ' ') >= 0; }
   var VID = 'ml_vid', SID = 'ml_sid', YEAR = 31536000, SESSION = 1800;
 
   var queued = (w.minilytics && w.minilytics.q) || [];
@@ -106,18 +110,37 @@
     });
   }
 
-  // ---- engaged time (only while the tab is visible)
+  // ---- engaged time (only while the tab is visible) and scroll depth, both for the page they happened on
   var visibleSince = d.visibilityState === 'visible' ? Date.now() : 0;
-  var pending = 0, pings = 0;
+  var pending = 0, pings = 0, pageUrl = null, maxScroll = 0, sentScroll = 0;
+  function scrollDepth() {
+    var el = d.documentElement, body = d.body;
+    var h = Math.max(el.scrollHeight, body ? body.scrollHeight : 0);
+    var seen = (w.scrollY || el.scrollTop || 0) + (w.innerHeight || el.clientHeight || 0);
+    return h > 0 ? Math.min(100, Math.round((seen / h) * 100)) : 100;
+  }
+  var scrollQueued = false;
+  w.addEventListener('scroll', function () {
+    if (scrollQueued) return;
+    scrollQueued = true;
+    setTimeout(function () { scrollQueued = false; var s = scrollDepth(); if (s > maxScroll) maxScroll = s; }, 200);
+  }, { passive: true });
   function flushTime(beacon) {
+    if (!pageUrl) return;
     if (visibleSince) { pending += Date.now() - visibleSince; visibleSince = d.visibilityState === 'visible' ? Date.now() : 0; }
-    if (pending >= 1000) { send('ping', { d: Math.round(pending) }, beacon); pending = 0; }
+    var s = scrollDepth();
+    if (s > maxScroll) maxScroll = s;
+    if (pending >= 1000 || maxScroll > sentScroll) {
+      send('ping', { d: Math.round(pending), sd: maxScroll, u: pageUrl }, beacon);
+      pending = 0;
+      sentScroll = maxScroll;
+    }
   }
   d.addEventListener('visibilitychange', function () {
     if (d.visibilityState === 'visible') visibleSince = Date.now();
     else flushTime(true);
   });
-  w.addEventListener('pagehide', function () { flushTime(true); flushGoals(true); });
+  w.addEventListener('pagehide', function () { flushTime(true); abandonForms(); flushGoals(true); });
   setInterval(function () {
     if (d.visibilityState === 'visible' && pings < 30) { pings++; flushTime(false); }
   }, 60000);
@@ -135,9 +158,11 @@
   function pageview() {
     var page = loc.pathname + loc.search;
     if (page === lastPage) return;
-    if (lastPage !== null) flushTime(false);
+    if (lastPage !== null) { flushTime(false); abandonForms(true); }
     lastPage = page;
     acted = false;
+    pageUrl = cleanUrl(loc.href);
+    maxScroll = 0; sentScroll = 0; perPage = {};
     pings = 0;
     // Goals sent while this pageview is on its way wait for it (see goal()).
     var sent = (inflight = send('pageview', { r: firstView ? d.referrer : '' }));
@@ -158,6 +183,7 @@
   // who went to a checkout and pressed Back would be invisible. Count the return as a pageview.
   w.addEventListener('pageshow', function (e) {
     if (!e.persisted) return;
+    flushTime(false);
     lastPage = null;
     if (d.visibilityState === 'visible') visibleSince = Date.now();
     pageview();
@@ -172,13 +198,132 @@
   function goal(name, props) {
     if (!name) return;
     pageview();
-    held.push({ n: String(name).slice(0, 64), p: props || undefined, u: cleanUrl(loc.href), a: acted ? 1 : undefined });
+    later('goal', { n: String(name).slice(0, 64), p: props || undefined, a: acted ? 1 : undefined });
+  }
+  // Clicks, forms and errors wait for the pageview the same way (the server drops them without a visit).
+  function later(type, payload) {
+    payload.u = cleanUrl(loc.href);
+    held.push({ t: type, b: payload });
     if (!inflight) flushGoals(true);
   }
   function flushGoals(beacon) {
     var list = held;
     held = [];
-    for (var i = 0; i < list.length; i++) send('goal', list[i], beacon);
+    for (var i = 0; i < list.length; i++) send(list[i].t, list[i].b, beacon);
+  }
+
+  // ---- interactions: rage and dead clicks, button clicks, forms, errors (capped per page)
+  var perPage = {};
+  function capped(key, max) { perPage[key] = (perPage[key] || 0) + 1; return perPage[key] > max; }
+  var EMAIL = /[^\s@]+@[^\s@]+\.[^\s@]+/g;
+  function labelOf(el) {
+    var t = el.getAttribute('aria-label') || el.getAttribute('title') || (el.tagName === 'INPUT' ? el.value : el.textContent) || '';
+    t = t.replace(EMAIL, '[email]').replace(/\s+/g, ' ').trim().slice(0, 64);
+    return t || el.tagName.toLowerCase() + (el.id ? '#' + el.id : '');
+  }
+  function selectorOf(el) {
+    var s = el.tagName.toLowerCase();
+    if (el.id) return (s + '#' + el.id).slice(0, 100);
+    var c = typeof el.className === 'string' ? el.className.trim().split(/\s+/)[0] : '';
+    return (c ? s + '.' + c : s).slice(0, 100);
+  }
+  function interaction(type, kind, name, props) {
+    var p = props || {};
+    later(type, { k: kind, n: name, p: p });
+  }
+  var CLICKABLE = 'button, a[href], [role="button"], [role="link"], [role="tab"], [role="menuitem"], input[type="submit"], input[type="button"], summary, [onclick], [data-ml-goal]';
+  var clicks = [], raged = 0;
+  function onRage(e) {
+    var now = Date.now();
+    clicks.push({ t: now, x: e.clientX, y: e.clientY });
+    while (clicks.length && now - clicks[0].t > 800) clicks.shift();
+    var near = 0;
+    for (var i = 0; i < clicks.length; i++) if (Math.abs(clicks[i].x - e.clientX) < 30 && Math.abs(clicks[i].y - e.clientY) < 30) near++;
+    // Once per burst: a burst ends after 800ms without a click.
+    if (near >= 3 && now - raged > 800 && !capped('rage', 5)) {
+      var el = e.target.closest ? (e.target.closest(CLICKABLE) || e.target) : e.target;
+      interaction('click', 'rage', labelOf(el), { s: selectorOf(el) });
+    }
+    if (near >= 3) raged = now;
+  }
+  var watching = [];
+  function watchDead(el) {
+    // One check per element at a time: a burst of clicks on a broken button is one dead click (and a rage click).
+    if (!w.MutationObserver || watching.indexOf(el) >= 0 || capped('deadwatch', 50)) return;
+    watching.push(el);
+    var href = loc.href, focus = d.activeElement, changed = false;
+    var mo = new MutationObserver(function () { changed = true; });
+    mo.observe(d.documentElement, { childList: true, subtree: true, attributes: true, characterData: true });
+    setTimeout(function () {
+      mo.disconnect();
+      watching.splice(watching.indexOf(el), 1);
+      if (changed || loc.href !== href || d.activeElement !== focus || d.visibilityState !== 'visible') return;
+      if (!capped('dead', 10)) interaction('click', 'dead', labelOf(el), { s: selectorOf(el) });
+    }, 1000);
+  }
+  function onAutoClick(e, a, external) {
+    var el = e.target.closest(CLICKABLE);
+    if (!el || el.closest('[data-ml-goal]') || el.closest('[data-ml-ignore]') || external) return;
+    if (!capped('click', 30)) interaction('click', 'auto', labelOf(el), { s: selectorOf(el) });
+    // Links to other pages are left out: a slow page load would look like a click that did nothing.
+    if (!a || (a.getAttribute('href') || '').charAt(0) === '#') watchDead(el);
+  }
+  var forms = [];
+  function formName(f) {
+    var n = f.getAttribute('name') || f.id || f.getAttribute('data-ml-form');
+    if (!n) { try { n = new URL(f.action || loc.href).pathname; } catch (e) { n = 'form'; } }
+    return String(n).slice(0, 120);
+  }
+  function formState(f) {
+    for (var i = 0; i < forms.length; i++) if (forms[i].f === f) return forms[i];
+    var st = { f: f, name: formName(f), started: false, done: false, field: null, url: cleanUrl(loc.href) };
+    forms.push(st);
+    return st;
+  }
+  // At page exit every started form; on an app navigation only forms no longer on the page (then they're forgotten).
+  function abandonForms(gone) {
+    for (var i = 0; i < forms.length; i++) {
+      var st = forms[i];
+      if (gone && d.documentElement.contains(st.f)) continue;
+      if (st.started && !st.done) {
+        st.done = true;
+        // Field name only (never what was typed), to see where people gave up.
+        held.push({ t: 'form', b: { k: 'abandon', n: st.name, p: st.field ? { f: st.field } : {}, u: st.url } });
+      }
+    }
+    if (gone) forms = forms.filter(function (x) { return d.documentElement.contains(x.f); });
+  }
+  if (tracks('forms')) {
+    d.addEventListener('focusin', function (e) {
+      var el = e.target;
+      if (!el || !el.form || !/^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName) || /^(hidden|submit|button)$/.test(el.type)) return;
+      var st = formState(el.form);
+      st.field = (el.getAttribute('name') || el.id || el.type || '').slice(0, 64) || null;
+      if (!st.started) { st.started = true; interaction('form', 'start', st.name); }
+    }, true);
+    d.addEventListener('submit', function (e) {
+      var st = e.target && e.target.tagName === 'FORM' ? formState(e.target) : null;
+      if (!st || st.done) return;
+      st.done = true;
+      interaction('form', 'submit', st.name);
+      flushGoals(true);
+    }, true);
+  }
+  if (tracks('errors')) {
+    var seenErr = {};
+    var onErr = function (msg, src, line) {
+      msg = String(msg || 'Error').replace(EMAIL, '[email]').slice(0, 200);
+      if (seenErr[msg] || capped('error', 5)) return;
+      seenErr[msg] = 1;
+      var file = '';
+      try { file = src ? new URL(src, loc.href).pathname.slice(0, 200) : ''; } catch (e) {}
+      interaction('error', 'js', msg, { src: file || undefined, l: line || undefined });
+    };
+    w.addEventListener('error', function (e) { if (e && e.message) onErr(e.message, e.filename, e.lineno); });
+    w.addEventListener('unhandledrejection', function (e) {
+      var r = e && e.reason;
+      onErr('Unhandled rejection: ' + (r && r.message ? r.message : String(r)), r && r.fileName, r && r.lineNumber);
+    });
   }
   function attribution() {
     var id = ids();
@@ -232,6 +377,14 @@
   function onClick(e) {
     var el = e.target && e.target.closest ? e.target : null;
     if (!el) return;
+    if (e.type === 'click') {
+      onRage(e);
+      if (tracks('clicks')) {
+        var la = el.closest('a[href]'), ext = false;
+        if (la) { try { var lu = new URL(la.href, loc.href); ext = lu.hostname !== loc.hostname; } catch (er) {} }
+        onAutoClick(e, la, ext);
+      }
+    }
     var g = el.closest('[data-ml-goal]');
     if (g) {
       var props = {};
@@ -259,7 +412,7 @@
   function api(cmd, a, b) {
     if (cmd === 'goal' || cmd === 'track') goal(a, b);
     else if (cmd === 'identify' && a) send('identify', { p: { user_id: a.user_id || a.id, email: a.email, name: a.name } });
-    else if (cmd === 'pageview') { lastPage = null; pageview(); }
+    else if (cmd === 'pageview') { flushTime(false); lastPage = null; pageview(); }
   }
   api.attribution = attribution;
   w.minilytics = api;

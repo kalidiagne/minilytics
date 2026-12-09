@@ -225,6 +225,21 @@ export function Settings({ siteId }: { siteId: string }) {
 // then: <script defer data-website-id="${site.id}" data-api="/stats/event" src="/stats/script.js"></script>`}</Code>
                 </div>
               </details>
+              <details className="mt-4 text-sm">
+                <summary className="cursor-pointer font-medium text-stone-600">Record clicks, forms and errors</summary>
+                <div className="mt-3 space-y-3 text-stone-500">
+                  <p>
+                    Time on each page, scroll depth and rage clicks are always recorded. Add <code>data-track</code> to also record button and
+                    link clicks (and clicks that did nothing), form starts, sends and drop-offs, and JavaScript errors. They show under{' '}
+                    <b>Clicks · Forms · Errors</b> and in each visitor's timeline.
+                  </p>
+                  <Code label="HTML">{`<script defer data-website-id="${site.id}" data-track="clicks forms errors" src="${origin}/js/script.js"></script>`}</Code>
+                  <p>
+                    Typed values are never sent: forms report the form and the last field's name only. Add <code>data-ml-ignore</code> to an element to
+                    keep its clicks out.
+                  </p>
+                </div>
+              </details>
               <p className="mt-3 text-sm text-stone-500">
                 Your own visits aren't counted from any browser you've opened this dashboard in. For other devices (like your phone), open{' '}
                 <code>{site.domain}/?ml_ignore=true</code> once.
