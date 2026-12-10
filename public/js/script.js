@@ -246,17 +246,35 @@
     }
     if (near >= 3) raged = now;
   }
+  // What the page looked like when the press began. Many controls act on press, before the click event: tabs that
+  // switch on focus (focus moves on mousedown), menus on pointerdown. Measured from the click alone, their change has
+  // already happened, so a working tab read as a dead click. A click within 2s of its press counts the page changes
+  // and the address from the press. Focus still counts from the click: a button takes focus on mousedown in Chrome,
+  // which alone is no sign it worked.
+  var press = null;
+  function onPressStart() {
+    if (!w.MutationObserver) return;
+    if (press) press.mo.disconnect();
+    var p = { t: Date.now(), href: loc.href, changed: false, mo: null };
+    p.mo = new MutationObserver(function () { p.changed = true; });
+    p.mo.observe(d.documentElement, { childList: true, subtree: true, attributes: true, characterData: true });
+    press = p;
+    setTimeout(function () { p.mo.disconnect(); if (press === p) press = null; }, 2000);
+  }
   var watching = [];
   function watchDead(el) {
     // One check per element at a time: a burst of clicks on a broken button is one dead click (and a rage click).
     if (!w.MutationObserver || watching.indexOf(el) >= 0 || capped('deadwatch', 50)) return;
     watching.push(el);
     var href = loc.href, focus = d.activeElement, changed = false;
+    var p = press && Date.now() - press.t < 2000 ? press : null;
+    if (p) { href = p.href; changed = p.changed; }
     var mo = new MutationObserver(function () { changed = true; });
     mo.observe(d.documentElement, { childList: true, subtree: true, attributes: true, characterData: true });
     setTimeout(function () {
       mo.disconnect();
       watching.splice(watching.indexOf(el), 1);
+      if (p && p.changed) changed = true;
       if (changed || loc.href !== href || d.activeElement !== focus || d.visibilityState !== 'visible') return;
       if (!capped('dead', 10)) interaction('click', 'dead', labelOf(el), { s: selectorOf(el) });
     }, 1000);
@@ -373,6 +391,7 @@
     if (a) tagCheckoutLink(a);
   }
   d.addEventListener('pointerdown', onPress, true);
+  if (tracks('clicks')) d.addEventListener('pointerdown', onPressStart, true);
   d.addEventListener('keydown', function (e) { if (e.key === 'Enter') onPress(e); }, true);
   function onClick(e) {
     var el = e.target && e.target.closest ? e.target : null;
