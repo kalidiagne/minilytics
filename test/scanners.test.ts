@@ -13,6 +13,12 @@ it('treats Meta as a link scanner, not a datacenter', () => {
   expect(isScanner(undefined)).toBe(false);
 });
 
+it('treats the China cloud networks headless scrapers use as datacenters', () => {
+  // Huawei, Alibaba and Tencent each run a mainland and an international network; scrapers came from both.
+  for (const asn of [55990, 136907, 45102, 37963, 132203, 45090]) expect(isDatacenter(asn)).toBe(true);
+  expect(isScanner(55990)).toBe(false);
+});
+
 // Runs the real SQL against SQLite, the engine behind D1.
 it('backfills Meta scanner visits and never counts them, goals or not', () => {
   const db = new DatabaseSync(':memory:');

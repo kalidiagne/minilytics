@@ -8,9 +8,9 @@ const DATACENTER_ASNS = new Set([
   8075, // Microsoft Azure
   396982, // Google Cloud
   31898, // Oracle Cloud
-  45102, // Alibaba Cloud
-  132203, // Tencent Cloud
-  136907, // Huawei Cloud
+  45102, 37963, // Alibaba Cloud (international, mainland China)
+  132203, 45090, // Tencent Cloud
+  136907, 55990, // Huawei Cloud (Asia-Pacific, mainland China)
   14061, // DigitalOcean
   63949, // Linode / Akamai Cloud
   20473, // Vultr
