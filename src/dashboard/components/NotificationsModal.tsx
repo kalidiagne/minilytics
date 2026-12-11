@@ -126,7 +126,7 @@ export function Notifications({ sites }: { sites: Site[] }) {
       {others.length > 0 && (
         <div>
           <div className="label">Your other devices</div>
-          <ul className="divide-y divide-zinc-100 rounded-lg border border-zinc-200">
+          <ul className="divide-y divide-stone-100 rounded-lg border border-stone-200">
             {others.map((d) => (
               <li key={d.id} className="flex items-center justify-between gap-3 px-3 py-2">
                 <span className="min-w-0 truncate">

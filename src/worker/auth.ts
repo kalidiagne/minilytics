@@ -126,14 +126,17 @@ function weakSessionSecret(env: Env, url: string) {
   return !s || (!isLocal(url) && (s.length < MIN_SECRET || PLACEHOLDERS.has(s)));
 }
 
-/** Why this deployment can't sign anyone in safely, or null when its secrets are fine. */
-export function secretProblem(env: Env, url: string): string | null {
-  if (!env.SESSION_SECRET || (!isHosted(env) && !env.ADMIN_PASSWORD)) return 'Set ADMIN_PASSWORD and SESSION_SECRET (see README).';
+/**
+ * Why this deployment can't sign anyone in safely, or null when its secrets are fine. Once a password was set from
+ * the panel (`storedPassword`), the ADMIN_PASSWORD secret no longer signs anyone in, so it may be missing or short.
+ */
+export function secretProblem(env: Env, url: string, storedPassword = false): string | null {
+  if (!env.SESSION_SECRET || (!isHosted(env) && !storedPassword && !env.ADMIN_PASSWORD)) return 'Set ADMIN_PASSWORD and SESSION_SECRET (see README).';
   if (weakSessionSecret(env, url)) {
     return `SESSION_SECRET is too weak: set at least ${MIN_SECRET} random characters (openssl rand -hex 32).`;
   }
   const pw = env.ADMIN_PASSWORD ?? '';
-  if (!isHosted(env) && !isLocal(url) && (pw.length < MIN_PASSWORD || PLACEHOLDERS.has(pw.toLowerCase()))) {
+  if (!isHosted(env) && !storedPassword && !isLocal(url) && (pw.length < MIN_PASSWORD || PLACEHOLDERS.has(pw.toLowerCase()))) {
     return `ADMIN_PASSWORD is too weak: set one with at least ${MIN_PASSWORD} characters.`;
   }
   return null;
@@ -329,7 +332,7 @@ async function trustDevice(c: Context<AppEnv>) {
 /** POST /api/auth/login { password } */
 export async function passwordLogin(c: Context<AppEnv>) {
   if (isHosted(c.env)) return c.json({ error: 'Use "Continue with Google".' }, 400);
-  const problem = secretProblem(c.env, c.req.url);
+  const problem = secretProblem(c.env, c.req.url, await hasStoredAdminPassword(c.env.DB));
   if (problem) return c.json({ error: problem }, 500);
 
   const ip = ipBucket(c.req.header('cf-connecting-ip') ?? 'unknown');

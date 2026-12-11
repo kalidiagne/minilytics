@@ -2,7 +2,7 @@ import { Hono, type Context } from 'hono';
 import type { AppEnv, Site } from './env';
 import { botStats } from './bots';
 import { convertForeignPayments } from './fx';
-import { randomId } from './lib/crypto';
+import { keyedHash, randomId } from './lib/crypto';
 import { breakdown, funnel, makeCtx, overview, realtime } from './stats';
 
 /**
@@ -36,18 +36,37 @@ export const sharedSite = (s: Site) => ({
   created_at: s.created_at,
 });
 
-/** Overview without the names and emails shown on the chart's customer avatars. */
-export function anonymizeOverview<T extends { series: { customers: { name: string | null; visitor: string | null }[] }[] }>(o: T): T {
-  return { ...o, series: o.series.map((p) => ({ ...p, customers: p.customers.map((x) => ({ ...x, name: null, visitor: null })) })) };
+/**
+ * Overview without the names and emails shown on the chart's customer avatars. Avatar ids become positions, so they
+ * can't be matched with the live map or another request.
+ */
+export function anonymizeOverview<T extends { series: { customers: { id: string; name: string | null; visitor: string | null }[] }[] }>(o: T): T {
+  return {
+    ...o,
+    series: o.series.map((p, i) => ({ ...p, customers: p.customers.map((x, j) => ({ ...x, id: `c${i}-${j}`, name: null, visitor: null })) })),
+  };
 }
 
-/** Live map without names and emails (visitor ids are random and only pick the avatar). */
-export function anonymizeRealtime<T extends { visitors: Record<string, unknown>[]; feed: Record<string, unknown>[] }>(r: T): T {
-  return {
-    ...r,
-    visitors: r.visitors.map((v) => ({ ...v, name: null, email: null })),
-    feed: r.feed.map((f) => ({ ...f, name: null })),
+/** About 10 km: enough for the map, not enough to place a home or office. */
+const coarse = (n: unknown) => (typeof n === 'number' ? Math.round(n * 10) / 10 : n);
+
+/**
+ * Live map for a public link: no names or emails, no real visitor or session ids (a per-link pseudonym keeps
+ * markers stable between polls), no one's lifetime spend, and coarse locations. Payment amounts in the feed stay,
+ * as the chart already shows revenue, but can't be tied to a visitor.
+ */
+export async function anonymizeRealtime<T extends { visitors: Record<string, unknown>[]; feed: Record<string, unknown>[] }>(r: T, salt: string): Promise<T> {
+  const ids = new Map<string, string>();
+  const pseudo = async (v: unknown) => {
+    if (typeof v !== 'string') return null;
+    if (!ids.has(v)) ids.set(v, 'x' + (await keyedHash(salt, v)).slice(0, 16));
+    return ids.get(v)!;
   };
+  const visitors = await Promise.all(
+    r.visitors.map(async (v) => ({ ...v, visitor_id: await pseudo(v.visitor_id), session_id: null, spent: 0, name: null, email: null, lat: coarse(v.lat), lon: coarse(v.lon) })),
+  );
+  const feed = await Promise.all(r.feed.map(async (f) => ({ ...f, visitor_id: await pseudo(f.visitor_id), name: null, lat: coarse(f.lat), lon: coarse(f.lon) })));
+  return { ...r, visitors, feed };
 }
 
 const site = (c: Context<AppEnv>) => c.get('site');
@@ -56,7 +75,14 @@ shareRoutes.get('/:token/site', (c) => c.json(sharedSite(site(c))));
 
 shareRoutes.get('/:token/overview', async (c) => {
   await convertForeignPayments(c.env.DB, site(c)).catch(() => 0);
-  return c.json(anonymizeOverview(await overview(makeCtx(c), { compare: c.req.query('compare') === '1' })));
+  const s = site(c);
+  const [o, pay] = await Promise.all([
+    overview(makeCtx(c), { compare: c.req.query('compare') === '1' }),
+    c.env.DB.prepare('SELECT 1 AS x FROM payments WHERE site_id = ? LIMIT 1').bind(s.id).first(),
+  ]);
+  // Whether revenue means anything here, without saying which provider (the page gets no secrets).
+  const hasPayments = !!(s.dodo_webhook_secret || s.stripe_webhook_secret || s.polar_webhook_secret || s.razorpay_webhook_secret || pay);
+  return c.json({ ...anonymizeOverview(o), hasPayments });
 });
 
 /** Interaction lists stay with the owner: element labels, form names and error messages can carry page content. */
@@ -72,7 +98,9 @@ shareRoutes.get('/:token/breakdown', async (c) => {
   }
 });
 
-shareRoutes.get('/:token/realtime', async (c) => c.json(anonymizeRealtime(await realtime(c.env.DB, site(c)))));
+shareRoutes.get('/:token/realtime', async (c) =>
+  c.json(await anonymizeRealtime(await realtime(c.env.DB, site(c)), `${c.env.SESSION_SECRET ?? ''}\nshare-live\n${site(c).id}`)),
+);
 
 shareRoutes.get('/:token/bots', botStats);
 

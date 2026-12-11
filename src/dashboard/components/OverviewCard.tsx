@@ -82,7 +82,7 @@ export function OverviewCard({
   const c = data?.current;
   const p = data?.previous;
   // Revenue tiles only mean something once a payment source is connected (or payments arrived through the API).
-  const paid = !!(site.dodo_webhook_secret || site.stripe_webhook_secret || data?.hasPayments || c?.revenue || p?.revenue);
+  const paid = !!(site.dodo_webhook_secret || site.stripe_webhook_secret || site.polar_webhook_secret || site.razorpay_webhook_secret || data?.hasPayments || c?.revenue || p?.revenue);
   // Sites that will never take payments can hide the prompt (per site, per browser).
   const [noPayments, setNoPayments] = usePref(`ml_no_payments_${site.id}`, false);
   const prompt = !paid && !noPayments && !shared;
@@ -182,7 +182,7 @@ export function OverviewCard({
           </button>
         )}
         <button
-          className={`btn py-1.5 ${compare ? 'border-stone-400 bg-stone-50' : ''}`}
+          className={`btn py-1.5 ${compare ? 'border-indigo-300 bg-indigo-50 text-indigo-700' : ''}`}
           onClick={() => setCompare(!compare)}
           aria-pressed={compare}
           title="Show the previous period as a dashed line"
@@ -379,12 +379,12 @@ function NoteMarker({ notes, onOpen, viewBox }: { notes: ChartNote[]; onOpen: ()
         onClick={onOpen}
         title={notes.map((n) => n.text).join('\n')}
         aria-label={`Notes: ${notes.map((n) => n.text).join(', ')}`}
-        className="relative flex items-center justify-center rounded-md border border-zinc-200 bg-surface shadow-sm transition hover:border-zinc-400"
+        className="relative flex items-center justify-center rounded-md border border-stone-200 bg-surface shadow-sm transition hover:border-stone-400"
         style={{ width: size, height: size }}
       >
         <NoteIcon icon={notes[0].icon} size={16} />
         {notes.length > 1 && (
-          <span className="absolute -right-2 -top-2 rounded-full bg-zinc-900 px-1 text-[0.5625rem] font-semibold leading-[14px] text-paper">
+          <span className="absolute -right-2 -top-2 rounded-full bg-stone-900 px-1 text-[0.5625rem] font-semibold leading-[14px] text-paper">
             {notes.length}
           </span>
         )}

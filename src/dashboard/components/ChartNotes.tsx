@@ -15,7 +15,7 @@ export function NoteIcon({ icon, size = 16 }: { icon: string | null; size?: numb
   const i = NOTE_ICONS[key];
   if (i.domain) return <Favicon domain={i.domain} size={size} />;
   return (
-    <span className="inline-flex shrink-0 items-center justify-center text-zinc-600" style={{ width: size, height: size }}>
+    <span className="inline-flex shrink-0 items-center justify-center text-stone-600" style={{ width: size, height: size }}>
       <Glyph name={NOTE_GLYPHS[key] ?? 'pencil'} size={Math.round(size * 0.9)} />
     </span>
   );
@@ -83,11 +83,11 @@ export function NotesModal({
       {notes.length > 0 && (
         <ul className={`space-y-2 ${shared ? '' : 'mb-5'}`}>
           {notes.map((n) => (
-            <li key={n.id} className="flex items-start gap-3 rounded-lg border border-zinc-100 p-3">
+            <li key={n.id} className="flex items-start gap-3 rounded-lg border border-stone-100 p-3">
               <NoteIcon icon={n.icon} size={18} />
               <div className="min-w-0 flex-1">
-                <div className="whitespace-pre-wrap break-words text-sm text-zinc-900">{n.text}</div>
-                <div className="mt-1 flex flex-wrap gap-x-2 text-xs text-zinc-500">
+                <div className="whitespace-pre-wrap break-words text-sm text-stone-900">{n.text}</div>
+                <div className="mt-1 flex flex-wrap gap-x-2 text-xs text-stone-500">
                   <span>{fmtDateTime(n.ts, site.timezone)}</span>
                   {n.url && (
                     <a className="truncate text-indigo-600 hover:underline" href={n.url} target="_blank" rel="noopener noreferrer">
@@ -97,7 +97,7 @@ export function NotesModal({
                 </div>
               </div>
               {!shared && (
-                <button className="text-xs text-zinc-400 hover:text-red-500" onClick={() => remove(n.id)} aria-label="Delete note">
+                <button className="text-xs text-stone-400 hover:text-red-500" onClick={() => remove(n.id)} aria-label="Delete note">
                   Delete
                 </button>
               )}
@@ -107,18 +107,18 @@ export function NotesModal({
       )}
       {!shared && <form onSubmit={add} className="space-y-3">
         <div className="flex gap-2">
-          <label className="flex-1 text-xs font-medium text-zinc-600">
+          <label className="flex-1 text-xs font-medium text-stone-600">
             Date
             <input type="date" required className="input mt-1" value={date} onChange={(e) => setDate(e.target.value)} />
           </label>
           {withTime && (
-            <label className="w-28 text-xs font-medium text-zinc-600">
+            <label className="w-28 text-xs font-medium text-stone-600">
               Time
               <input type="time" className="input mt-1" value={time} onChange={(e) => setTime(e.target.value)} />
             </label>
           )}
         </div>
-        <label className="block text-xs font-medium text-zinc-600">
+        <label className="block text-xs font-medium text-stone-600">
           Note
           <textarea
             required
@@ -130,12 +130,12 @@ export function NotesModal({
             onChange={(e) => setText(e.target.value)}
           />
         </label>
-        <label className="block text-xs font-medium text-zinc-600">
-          Link <span className="font-normal text-zinc-400">(optional, e.g. your post)</span>
+        <label className="block text-xs font-medium text-stone-600">
+          Link <span className="font-normal text-stone-400">(optional, e.g. your post)</span>
           <input type="url" className="input mt-1" placeholder="https://x.com/you/status/…" value={url} onChange={(e) => setUrl(e.target.value)} />
         </label>
         <div>
-          <div className="text-xs font-medium text-zinc-600">Icon</div>
+          <div className="text-xs font-medium text-stone-600">Icon</div>
           <div className="mt-1 flex flex-wrap gap-1.5">
             {Object.entries(NOTE_ICONS).map(([key, i]) => (
               <button
@@ -146,7 +146,7 @@ export function NotesModal({
                 aria-pressed={shown === key}
                 onClick={() => setIcon(key)}
                 className={`flex h-8 w-8 items-center justify-center rounded-lg border transition ${
-                  shown === key ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-500/10' : 'border-zinc-200 hover:bg-zinc-50'
+                  shown === key ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-500/10' : 'border-stone-200 hover:bg-stone-50'
                 }`}
               >
                 <NoteIcon icon={key} size={16} />

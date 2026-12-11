@@ -156,4 +156,15 @@ describe('admin password change flow', () => {
     expect((await (await me(env, newCookie)).json() as any).loggedIn).toBe(false);
     expect((await login(env, 'InitialPassphrase123')).res.status).toBe(200);
   });
+  it('keeps signing in after the ADMIN_PASSWORD secret is removed, once a password was set from the panel', async () => {
+    const env = makeEnv();
+    const { cookie } = await login(env, 'InitialPassphrase123');
+    const change = await call(env, 'POST', '/api/auth/change-password', { currentPassword: 'InitialPassphrase123', newPassword: 'NewPassphrase456', confirmPassword: 'NewPassphrase456' }, cookie);
+    expect(change.status).toBe(200);
+    const noSecret = { ...env, ADMIN_PASSWORD: undefined } as unknown as typeof env;
+    expect((await login(noSecret, 'NewPassphrase456')).res.status).toBe(200);
+    expect((await login(noSecret, 'InitialPassphrase123')).res.status).toBe(401);
+    // Without a panel password, a missing secret still refuses to start.
+    expect((await login({ ...makeEnv(), ADMIN_PASSWORD: undefined } as unknown as typeof env, 'x')).res.status).toBe(500);
+  });
 });

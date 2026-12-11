@@ -267,7 +267,7 @@ function DashboardView({ site, sites, base, shared = false }: { site: Site; site
               prevVisitors={overview?.previous.visitors ?? 0}
               pins={pins}
               setPins={setPins}
-              paid={!!(site.dodo_webhook_secret || site.stripe_webhook_secret || overview?.hasPayments || overview?.current.revenue || overview?.previous.revenue)}
+              paid={!!(site.dodo_webhook_secret || site.stripe_webhook_secret || site.polar_webhook_secret || site.razorpay_webhook_secret || overview?.hasPayments || overview?.current.revenue || overview?.previous.revenue)}
             />
           </div>
         </Group>

@@ -1,6 +1,6 @@
 import { useState, type FormEvent, type ReactNode } from 'react';
 import { navigate, useMe } from '../App';
-import { BackButton } from '../components/BackButton';
+import { AppHeader } from '../components/AppHeader';
 import { ChangePasswordForm } from '../components/ChangePassword';
 import { ConnectAI } from '../components/ConnectAI';
 import { Glyph, type GlyphName } from '../components/Glyph';
@@ -67,13 +67,11 @@ export function Account() {
   }
 
   return (
-    <div className="mx-auto max-w-5xl px-4 py-6 sm:py-12">
-      <div className="flex items-center justify-between">
-        <BackButton fallback="/" label="Websites" />
-      </div>
+    <div className="mx-auto max-w-6xl px-4 py-8 sm:py-12">
+      <AppHeader crumbs={[{ label: 'Account' }]} />
 
-      <h1 className="mt-8 text-2xl font-semibold tracking-tight text-zinc-900">Account</h1>
-      <p className="mt-1 text-sm text-zinc-500">Your profile and how the dashboard behaves.</p>
+      <h1 className="mt-8 text-2xl font-semibold tracking-tight text-stone-900">Account</h1>
+      <p className="mt-1 text-sm text-stone-500">Your profile and how the dashboard behaves.</p>
 
       <div className="mt-8 lg:grid lg:grid-cols-[13rem_1fr] lg:gap-10">
         {/* Section links: a sticky column on wide screens, a scrolling row on phones. */}
@@ -82,9 +80,9 @@ export function Account() {
             <a
               key={s.id}
               href={`#${s.id}`}
-              className="flex shrink-0 items-center gap-2.5 rounded-lg px-3 py-2 text-sm text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-zinc-900"
+              className="flex shrink-0 items-center gap-2.5 rounded-lg px-3 py-2 text-sm text-stone-600 transition-colors hover:bg-stone-100 hover:text-stone-900"
             >
-              <Glyph name={s.glyph} size={15} className="text-zinc-400" />
+              <Glyph name={s.glyph} size={15} className="text-stone-400" />
               {s.label}
             </a>
           ))}
@@ -96,7 +94,7 @@ export function Account() {
               {me.hosted && me.user?.avatar ? (
                 <img src={me.user.avatar} alt="" className="h-14 w-14 shrink-0 rounded-full" referrerPolicy="no-referrer" />
               ) : (
-                <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-zinc-200 text-xl font-semibold text-zinc-700" aria-hidden>
+                <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-stone-200 text-xl font-semibold text-stone-700" aria-hidden>
                   {name.trim() ? name.trim().charAt(0).toUpperCase() : <Glyph name="user" size={22} />}
                 </span>
               )}
@@ -112,7 +110,7 @@ export function Account() {
                 </div>
               </div>
             </form>
-            <p className="mt-3 text-xs text-zinc-500" aria-live="polite">
+            <p className="mt-3 text-xs text-stone-500" aria-live="polite">
               {status && <span className={`mr-1 font-medium ${status.error ? 'text-red-700' : 'text-revenue'}`}>{status.text}.</span>}
               Shown as “{greetingPreview(name, greetName({ ...me.user!, displayName: null }))}” on the websites page and in the account menu. Shown exactly as typed; leave it empty for {me.user?.name ? 'your Google first name' : 'a plain hello'}.
               {me.hosted && me.user?.email && <> Signed in as {me.user.email}.</>}
@@ -159,10 +157,10 @@ export function Account() {
             </Section>
           )}
 
-          <div className="flex items-center justify-between rounded-[20px] border border-zinc-200 px-5 py-4">
+          <div className="flex items-center justify-between rounded-[20px] border border-stone-200 px-5 py-4">
             <div>
-              <div className="text-sm font-medium text-zinc-900">Log out</div>
-              <div className="text-xs text-zinc-500">On this browser.</div>
+              <div className="text-sm font-medium text-stone-900">Log out</div>
+              <div className="text-xs text-stone-500">On this browser.</div>
             </div>
             <button className="btn" onClick={logout}>
               <Glyph name="logOut" size={15} /> Log out
@@ -186,10 +184,10 @@ function Section({ id, title, desc, badge, children }: { id: string; title: stri
     <section id={id} className="card scroll-mt-8 p-5 shadow-none sm:p-6">
       <div className="mb-5 flex items-start justify-between gap-3">
         <div>
-          <h2 className="text-base font-semibold text-zinc-900">{title}</h2>
-          <p className="mt-0.5 text-sm text-zinc-500">{desc}</p>
+          <h2 className="text-base font-semibold text-stone-900">{title}</h2>
+          <p className="mt-0.5 text-sm text-stone-500">{desc}</p>
         </div>
-        {badge && <span className="shrink-0 rounded-full bg-zinc-100 px-2.5 py-1 text-xs font-medium text-zinc-600">{badge}</span>}
+        {badge && <span className="shrink-0 rounded-full bg-stone-100 px-2.5 py-1 text-xs font-medium text-stone-600">{badge}</span>}
       </div>
       {children}
     </section>
@@ -198,10 +196,10 @@ function Section({ id, title, desc, badge, children }: { id: string; title: stri
 
 function Row({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-zinc-100 py-4 first:border-t-0 first:pt-0 last:pb-0">
+    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-stone-100 py-4 first:border-t-0 first:pt-0 last:pb-0">
       <div className="min-w-0">
-        <div className="text-sm font-medium text-zinc-900">{label}</div>
-        {hint && <div className="mt-0.5 text-xs text-zinc-500">{hint}</div>}
+        <div className="text-sm font-medium text-stone-900">{label}</div>
+        {hint && <div className="mt-0.5 text-xs text-stone-500">{hint}</div>}
       </div>
       {children}
     </div>
@@ -215,7 +213,7 @@ function Switch({ on, onChange, label }: { on: boolean; onChange: (on: boolean) 
       aria-checked={on}
       aria-label={label}
       onClick={() => onChange(!on)}
-      className={`relative h-6 w-11 shrink-0 rounded-full transition-colors duration-200 ${on ? 'bg-revenue' : 'bg-zinc-300'}`}
+      className={`relative h-6 w-11 shrink-0 rounded-full transition-colors duration-200 ${on ? 'bg-revenue' : 'bg-stone-300'}`}
     >
       {/* Pinned to the left edge (a button centres its content otherwise), then slid across. A fixed white: the
           theme's "white" follows the card colour, which is dark in dark mode. */}

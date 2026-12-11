@@ -13,16 +13,23 @@ describe('public dashboards', () => {
 
   it('strips customer names and visitor links from the chart', () => {
     const o = anonymizeOverview({ series: [{ customers: [{ id: 'p1', visitor: 'v1', name: 'jane@acme.com', amount: 100 }] }] });
-    expect(o.series[0].customers[0]).toEqual({ id: 'p1', visitor: null, name: null, amount: 100 });
+    expect(o.series[0].customers[0]).toEqual({ id: 'c0-0', visitor: null, name: null, amount: 100 });
   });
 
-  it('strips names and emails from the live map', () => {
-    const r = anonymizeRealtime({
-      visitors: [{ visitor_id: 'v1', name: 'Jane', email: 'jane@acme.com', country: 'FR' }],
-      feed: [{ id: 'p1', name: 'jane@acme.com', amount: 5 }],
-    });
-    expect(r.visitors[0]).toEqual({ visitor_id: 'v1', name: null, email: null, country: 'FR' });
-    expect(r.feed[0]).toEqual({ id: 'p1', name: null, amount: 5 });
+  it('strips identity, spend and exact location from the live map', async () => {
+    const r = await anonymizeRealtime(
+      {
+        visitors: [{ visitor_id: 'v1', session_id: 's1', spent: 900, name: 'Jane', email: 'jane@acme.com', country: 'FR', lat: 48.85661, lon: 2.35222 }],
+        feed: [{ id: 'p1', visitor_id: 'v1', name: 'jane@acme.com', amount: 5, lat: 48.85661, lon: 2.35222 }],
+      },
+      'salt',
+    );
+    const v = r.visitors[0];
+    expect(v).toMatchObject({ session_id: null, spent: 0, name: null, email: null, country: 'FR', lat: 48.9, lon: 2.4 });
+    expect(v.visitor_id).toMatch(/^x[0-9a-f]{16}$/);
+    expect(r.feed[0]).toMatchObject({ visitor_id: v.visitor_id, name: null, amount: 5, lat: 48.9, lon: 2.4 });
+    const other = await anonymizeRealtime({ visitors: [{ visitor_id: 'v1' }], feed: [] }, 'other-link');
+    expect(other.visitors[0].visitor_id).not.toBe(v.visitor_id);
   });
 
   it('issues long random tokens', () => {

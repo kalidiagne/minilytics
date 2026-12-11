@@ -4,7 +4,7 @@ import type { CSSProperties } from 'react';
 // the dashboard's animations on (styles.css, .ml-motion .ml-skel).
 
 export function Skel({ className = '', style }: { className?: string; style?: CSSProperties }) {
-  return <span aria-hidden className={`ml-skel block rounded-md bg-zinc-100 ${className}`} style={style} />;
+  return <span aria-hidden className={`ml-skel block rounded-md bg-stone-100 ${className}`} style={style} />;
 }
 
 /** The KPI tiles: label, value, change. */
@@ -85,7 +85,7 @@ export function DashboardSkeleton() {
         ))}
       </div>
       <div className="card mt-6 overflow-hidden shadow-none">
-        <div className="grid grid-cols-2 border-b border-zinc-100 sm:grid-cols-4 lg:grid-cols-7">
+        <div className="grid grid-cols-2 border-b border-stone-100 sm:grid-cols-4 lg:grid-cols-7">
           {Array.from({ length: 7 }, (_, i) => (
             <KpiSkeleton key={i} className={i === 6 ? 'col-span-2 lg:col-span-1' : ''} />
           ))}

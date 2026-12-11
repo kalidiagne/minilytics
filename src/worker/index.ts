@@ -4,6 +4,7 @@ import { bodyLimit } from 'hono/body-limit';
 import { handleEvent } from './collect';
 import { forgetSite, type AppEnv, type Env, type Site } from './env';
 import {
+  ipBucket,
   clearAuthFailures,
   clearSession,
   crossSiteRequest,
@@ -158,7 +159,8 @@ app.post('/api/auth/change-password', async (c) => {
   // Same brute-force protection as login: record the attempt first, lock the IP out
   // past MAX_FAILURES, and slow wrong guesses down, so a stolen session cannot be
   // used to guess the current password at full speed.
-  const ip = c.req.header('cf-connecting-ip') ?? 'unknown';
+  // Counted per /64 like login, so rotating IPv6 addresses doesn't buy more guesses.
+  const ip = ipBucket(c.req.header('cf-connecting-ip') ?? 'unknown');
   if ((await recordAuthAttempt(c.env.DB, ip)) > MAX_FAILURES) {
     return c.json({ error: 'Too many wrong attempts. Try again in 15 minutes.' }, 429);
   }
