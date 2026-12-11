@@ -94,13 +94,18 @@
     for (var k in extra) if (extra[k] !== undefined) body[k] = extra[k];
     var json = JSON.stringify(body);
     // text/plain keeps this a "simple" request: no CORS preflight, works with sendBeacon.
-    if (beacon && nav.sendBeacon) {
-      try { if (nav.sendBeacon(endpoint, new Blob([json], { type: 'text/plain' }))) return; } catch (e) {}
+    // fetch with keepalive first: it outlives the page like sendBeacon, but blockers that drop every "ping"
+    // request (sendBeacon) let it through, and sendBeacon reports success even when a blocker drops it.
+    // sendBeacon is only the fallback for browsers without fetch.
+    if (w.fetch) {
+      try {
+        return fetch(endpoint, { method: 'POST', body: json, keepalive: true, credentials: 'omit', headers: { 'Content-Type': 'text/plain' } })
+          .then(remember).catch(noop);
+      } catch (e) {}
     }
-    try {
-      return fetch(endpoint, { method: 'POST', body: json, keepalive: true, credentials: 'omit', headers: { 'Content-Type': 'text/plain' } })
-        .then(remember).catch(noop);
-    } catch (e) {}
+    if (beacon && nav.sendBeacon) {
+      try { nav.sendBeacon(endpoint, new Blob([json], { type: 'text/plain' })); } catch (e) {}
+    }
   }
 
   function remember(res) {
@@ -194,7 +199,7 @@
   // app navigation, before the deferred pageview) would race its pageview and land first, so the
   // journey reads goal-then-view and a "page, then goal" funnel misses the visitor. So the page's
   // pageview goes first, and goals wait until the server has stored it. Leaving the page sends any
-  // waiting goals at once by beacon, so none is lost.
+  // waiting goals at once (keepalive fetch, see send()), so none is lost.
   function goal(name, props) {
     if (!name) return;
     pageview();
