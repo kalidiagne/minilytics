@@ -46,6 +46,11 @@ export interface Site {
   dodo_webhook_secret: string | null;
   dodo_product_ids?: string | null;
   stripe_webhook_secret?: string | null;
+  polar_webhook_secret?: string | null;
+  polar_product_ids?: string | null;
+  razorpay_webhook_secret?: string | null;
+  razorpay_filter_ids?: string | null;
+  share_token?: string | null;
   created_at: number;
   visitors24h?: number;
   online?: number;
@@ -56,6 +61,9 @@ export interface SiteSpark {
   visitors: number;
   bots: number;
   revenue: number;
+  /** The same totals over the equal span just before (the change against it is shown on the websites page). */
+  prevVisitors: number;
+  prevRevenue: number;
   online: number;
   series: { visitors: number; revenue: number }[];
 }
@@ -80,7 +88,7 @@ export interface Overview {
   current: Kpis;
   previous: Kpis;
   online: number;
-  series: { bucket: string; visitors: number; pageviews: number; revenue: number; payments: number; bots: number }[];
+  series: SeriesPoint[];
   bots: { visitors: number; burst: number; datacenter: number; scanner: number; headless: number; pages: { label: string | null; n: number }[] };
   /** Any payment ever recorded for the site, in any period. */
   hasPayments?: boolean;
@@ -92,6 +100,37 @@ export interface SetupStatus {
   lastGoal: { name: string; at: number } | null;
   payments: boolean;
   crawlers: number | null;
+}
+
+export interface ChartCustomer {
+  id: string;
+  visitor: string | null;
+  name: string | null;
+  amount: number;
+}
+
+export interface ChartNote {
+  id: string;
+  ts: number;
+  text: string;
+  icon: string | null;
+  url: string | null;
+}
+
+export interface SeriesPoint {
+  bucket: string;
+  visitors: number;
+  pageviews: number;
+  revenue: number;
+  payments: number;
+  /** Sessions left out as likely bots in this bucket. */
+  bots: number;
+  customers: ChartCustomer[];
+  customerCount: number;
+  notes: ChartNote[];
+  /** Only with ?compare=1: the matching bucket of the previous period. */
+  prevBucket?: string | null;
+  prevVisitors?: number | null;
 }
 
 export interface BreakdownRow {
@@ -143,7 +182,14 @@ export interface Me {
     plan_status: string;
     plan_until: number | null;
     plan: string | null;
+    /** Set on the account page, shown exactly as typed. null when unset. */
+    displayName: string | null;
   } | null;
+}
+
+/** How the dashboard addresses the owner: the chosen name as typed, else the first word of the Google name. */
+export function greetName(user: Me['user']): string {
+  return user?.displayName?.trim() || user?.name?.trim().split(/\s+/)[0] || '';
 }
 
 export interface PlanInfo {

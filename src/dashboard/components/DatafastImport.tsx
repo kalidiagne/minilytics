@@ -307,7 +307,7 @@ export function DatafastImport({ site, onSuccess }: Props) {
           <div className="pt-2">
             <a
               href={`/site/${site.id}?period=all`}
-              className="inline-block text-xs font-semibold bg-emerald-700 text-white px-3 py-1.5 rounded-lg hover:bg-emerald-800 transition-colors"
+              className="inline-block text-xs font-semibold bg-emerald-700 text-white px-3 py-1.5 rounded-lg hover:bg-emerald-600 transition-colors"
             >
               View in Dashboard (All Time) →
             </a>

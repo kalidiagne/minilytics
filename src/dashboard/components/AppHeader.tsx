@@ -14,12 +14,15 @@ export function AppHeader({
   children,
   theme = true,
   sticky = true,
+  shared = false,
 }: {
   crumbs?: Crumb[];
   children?: ReactNode;
   theme?: boolean;
   /** Stays at the top while scrolling. Off where the page has its own sticky bar (the site dashboard). */
   sticky?: boolean;
+  /** Public read-only link: the logo is not a link into the (signed-in) app. */
+  shared?: boolean;
 }) {
   return (
     <header
@@ -28,17 +31,23 @@ export function AppHeader({
       }`}
     >
       <nav aria-label="Breadcrumb" className="flex min-w-0 flex-1 items-center gap-2 text-[15px]">
-        <a
-          href="/"
-          onClick={(e) => {
-            e.preventDefault();
-            navigate('/');
-          }}
-          aria-label="All websites"
-          className="shrink-0 rounded-lg"
-        >
-          <Logo iconOnPhone={crumbs.length > 0 || !!children} />
-        </a>
+        {shared ? (
+          <span className="shrink-0">
+            <Logo iconOnPhone={crumbs.length > 0 || !!children} />
+          </span>
+        ) : (
+          <a
+            href="/"
+            onClick={(e) => {
+              e.preventDefault();
+              navigate('/');
+            }}
+            aria-label="All websites"
+            className="shrink-0 rounded-lg"
+          >
+            <Logo iconOnPhone={crumbs.length > 0 || !!children} />
+          </a>
+        )}
         {crumbs.map((c, i) => (
           <Fragment key={i}>
             <span className="text-stone-300" aria-hidden="true">

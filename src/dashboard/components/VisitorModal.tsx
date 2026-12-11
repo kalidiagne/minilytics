@@ -1,4 +1,5 @@
 import { displayName } from '../../shared/names';
+import { Glyph } from './Glyph';
 import { useDash } from '../lib/context';
 import { countryName, fmtAgo, fmtDateTime, fmtDuration, fmtPaidIn } from '../lib/format';
 import { useApi } from '../lib/useApi';

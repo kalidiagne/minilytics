@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { RefreshButton } from './RefreshButton';
+import { Glyph } from './Glyph';
 import { navigate } from '../App';
 import type { Overview, Query, Site } from '../lib/api';
+import { ThemeToggle } from './ThemeToggle';
 import { dayInTz } from '../lib/format';
 import { BackButton } from './BackButton';
 import { Favicon } from './Icons';
-import { ThemeToggle } from './ThemeToggle';
 
 export const PERIODS: { value: string; label: string }[] = [
   { value: 'today', label: 'Today' },
@@ -53,7 +55,7 @@ export function Dropdown({ button, children, align = 'left', className = '' }: {
         {button}
       </div>
       {open && (
-        <div className={`card absolute top-full z-40 mt-2 min-w-[200px] overflow-hidden p-1 ${align === 'right' ? 'right-0' : 'left-0'}`}>
+        <div className={`card absolute top-full z-40 mt-2 min-w-[200px] overflow-hidden rounded-xl p-1 ${align === 'right' ? 'right-0' : 'left-0'}`}>
           {children(() => setOpen(false))}
         </div>
       )}
@@ -83,7 +85,8 @@ export function Toolbar({
   compact = false,
 }: {
   site: Site;
-  sites: Site[];
+  /** Omitted on a public link: no way back to the owner's websites, and the site name isn't a switcher. */
+  sites?: Site[];
   q: Query;
   update: (p: Partial<Query>) => void;
   overview: Overview | null;
@@ -125,9 +128,16 @@ export function Toolbar({
   return (
     <div className={`flex flex-wrap items-center gap-2 ${compact ? 'max-sm:gap-1.5' : ''}`}>
       {/* The page header above has the logo and theme toggle; the stuck bar brings them back as a back button and toggle. */}
-      {compact && <BackButton to="/" label="" className={`btn ${sq} ${anim} justify-center px-0`} />}
+      {compact && sites && <BackButton to="/" label="" className={`btn ${sq} ${anim} justify-center px-0`} />}
+      {/* A public link shows the site's name, not a switcher. */}
+      {!sites && (
+        <div className={`flex ${h} ${anim} min-w-0 items-center gap-2 rounded-xl border border-stone-200 bg-surface px-4 font-semibold shadow-card max-sm:flex-1`}>
+          <Favicon domain={site.domain} size={compact ? 18 : 22} />
+          <span className="min-w-0 truncate sm:max-w-[180px]">{site.name}</span>
+        </div>
+      )}
       {/* ponytail: on phones the site picker takes the spare width of the first row and its name truncates */}
-      <Dropdown
+      {sites && <Dropdown
         className="max-sm:min-w-0 max-sm:flex-1"
         button={
           <button className={`btn ${h} ${anim} max-sm:w-full max-sm:min-w-0 max-sm:justify-start ${compact ? 'px-4 max-sm:gap-1.5 max-sm:px-2.5' : 'px-4'}`}>
@@ -162,7 +172,7 @@ export function Toolbar({
             </button>
           </>
         )}
-      </Dropdown>
+      </Dropdown>}
 
       {/* Phones: line break so the date controls get a row of their own (collapsed into one row once sticky). */}
       {!compact && <div className="h-0 basis-full sm:hidden max-sm:order-last" />}

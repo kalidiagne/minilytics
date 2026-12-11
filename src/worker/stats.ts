@@ -178,8 +178,22 @@ function kpis(k: KpiRow, r: RevRow) {
   };
 }
 
-/** Top numbers + chart. */
-export async function overview(ctx: Ctx) {
+export interface ChartCustomer {
+  /** Visitor id when the payment is linked to a visit, else the payment id (only used to pick an avatar). */
+  id: string;
+  visitor: string | null;
+  name: string | null;
+  amount: number;
+}
+
+/** Most customers listed per chart bucket; the rest are only counted. */
+const CUSTOMERS_PER_BUCKET = 5;
+
+/**
+ * Top numbers + chart. `compare` adds the previous period's visitors per bucket; it costs one more scan of the
+ * previous period's sessions, so it only runs when the dashboard shows that line.
+ */
+export async function overview(ctx: Ctx, opts: { compare?: boolean } = {}) {
   const { db, range, site } = ctx;
   const prevFrom = range.from - (range.to - range.from);
   const cur = sessionsWhere(ctx);
@@ -188,10 +202,18 @@ export async function overview(ctx: Ctx) {
   const prevPay = paymentsFrom(ctx, prevFrom, range.from);
   const sb = bucketSql('s.started_at', range.granularity, ctx.offset);
   const pb = bucketSql('p.ts', range.granularity, ctx.offset);
+  const nb = bucketSql('n.ts', range.granularity, ctx.offset);
   const now = Date.now();
   const bot = sessionsWhere(ctx, range.from, range.to, true);
+  const prevSeries = opts.compare
+    ? [
+        db
+          .prepare(`SELECT ${sb} AS b, COUNT(DISTINCT s.visitor_id) AS visitors FROM sessions s WHERE ${prev.sql} GROUP BY b`)
+          .bind(...prev.params),
+      ]
+    : [];
 
-  const [k1, k0, r1, r0, online, ts, tr, bt, bb, bp] = await db.batch([
+  const [k1, k0, r1, r0, online, ts, tr, bt, bb, bp, cs, ns, ps] = await db.batch([
     db.prepare(KPI_SQL(cur.sql)).bind(...cur.params),
     db.prepare(KPI_SQL(prev.sql)).bind(...prev.params),
     db.prepare(REVENUE_SQL(curPay.sql)).bind(...curPay.params),
@@ -217,20 +239,60 @@ export async function overview(ctx: Ctx) {
     db
       .prepare(`SELECT s.entry_page AS label, COUNT(*) AS n FROM sessions s WHERE ${bot.sql} GROUP BY label ORDER BY n DESC LIMIT 5`)
       .bind(...bot.params),
+    // Who paid in each bucket, for the avatars on the chart. Payments are few next to sessions, so this is cheap.
+    db
+      .prepare(
+        `SELECT ${pb} AS b, p.id, p.visitor_id, p.name, p.email, p.amount
+         FROM ${curPay.sql} AND p.kind = 'payment' ORDER BY p.ts DESC LIMIT 2000`,
+      )
+      .bind(...curPay.params),
+    db
+      .prepare(`SELECT ${nb} AS b, n.id, n.ts, n.text, n.icon, n.url FROM chart_notes n WHERE n.site_id = ? AND n.ts >= ? AND n.ts < ? ORDER BY n.ts LIMIT 500`)
+      .bind(site.id, range.from, range.to),
+    ...prevSeries,
   ]);
+
+  const customersBy = new Map<string, { list: ChartCustomer[]; count: number; seen: Set<string> }>();
+  for (const r of cs.results as any[]) {
+    const key = r.visitor_id ?? r.id;
+    let g = customersBy.get(r.b);
+    if (!g) customersBy.set(r.b, (g = { list: [], count: 0, seen: new Set() }));
+    const known = g.list.find((x) => x.id === key);
+    if (known) {
+      known.amount += r.amount;
+      continue;
+    }
+    if (g.seen.has(key)) continue;
+    g.seen.add(key);
+    g.count++;
+    if (g.list.length < CUSTOMERS_PER_BUCKET) g.list.push({ id: key, visitor: r.visitor_id ?? null, name: r.name || r.email || null, amount: r.amount });
+  }
+  const notesBy = new Map<string, { id: string; ts: number; text: string; icon: string | null; url: string | null }[]>();
+  for (const r of ns.results as any[]) {
+    const list = notesBy.get(r.b) ?? [];
+    list.push({ id: r.id, ts: r.ts, text: r.text, icon: r.icon, url: r.url });
+    notesBy.set(r.b, list);
+  }
+  // The previous period lines up with this one bucket by bucket (day 1 with day 1...).
+  const prevLabels = ps ? bucketLabels({ ...range, from: prevFrom, to: range.from }, ctx.offset) : [];
+  const prevBy = new Map(((ps?.results ?? []) as any[]).map((r) => [r.b, r.visitors as number]));
 
   const visitorsBy = new Map((ts.results as any[]).map((r) => [r.b, r]));
   const revenueBy = new Map((tr.results as any[]).map((r) => [r.b, r]));
   const botsBy = new Map((bb.results as any[]).map((r) => [r.b, r.n as number]));
   const reasons = Object.fromEntries((bt.results as any[]).map((r) => [r.reason, r.n as number]));
   const labels = bucketLabels(range, ctx.offset);
-  const series = labels.map((b) => ({
+  const series = labels.map((b, i) => ({
     bucket: b,
     visitors: visitorsBy.get(b)?.visitors ?? 0,
     pageviews: visitorsBy.get(b)?.pageviews ?? 0,
     revenue: revenueBy.get(b)?.revenue ?? 0,
     payments: revenueBy.get(b)?.payments ?? 0,
     bots: botsBy.get(b) ?? 0,
+    customers: customersBy.get(b)?.list ?? [],
+    customerCount: customersBy.get(b)?.count ?? 0,
+    notes: notesBy.get(b) ?? [],
+    ...(ps ? { prevBucket: prevLabels[i] ?? null, prevVisitors: prevLabels[i] ? (prevBy.get(prevLabels[i]) ?? 0) : null } : {}),
   }));
 
   return {
@@ -711,17 +773,24 @@ export interface SiteSpark {
   visitors: number;
   bots: number;
   revenue: number;
+  /** The same totals over the equal span just before, for the change shown on the websites page. Left out with `withPrev` false. */
+  prevVisitors?: number;
+  prevRevenue?: number;
   online: number;
   series: { visitors: number; revenue: number }[];
 }
 
 /** Totals and a small visitors/revenue series for every site the user can see, in one round trip. */
-export async function sparklines(db: D1Database, siteIds: string[], period: string, now = Date.now()): Promise<SiteSpark[]> {
+/**
+ * `withPrev` false skips the previous span (two more scans): the websites page asks for it when it opens or the period
+ * changes, and its minute-by-minute refresh keeps the change it already shows.
+ */
+export async function sparklines(db: D1Database, siteIds: string[], period: string, now = Date.now(), withPrev = true): Promise<SiteSpark[]> {
   if (!siteIds.length) return [];
   // D1 allows 100 bound parameters per statement.
   if (siteIds.length > 90) {
     const chunks = [];
-    for (let i = 0; i < siteIds.length; i += 90) chunks.push(sparklines(db, siteIds.slice(i, i + 90), period, now));
+    for (let i = 0; i < siteIds.length; i += 90) chunks.push(sparklines(db, siteIds.slice(i, i + 90), period, now, withPrev));
     return (await Promise.all(chunks)).flat();
   }
   const [span, n] = SPARK_PERIODS[period] ?? SPARK_PERIODS['30d'];
@@ -730,7 +799,7 @@ export async function sparklines(db: D1Database, siteIds: string[], period: stri
   const ids = siteIds.map(() => '?').join(', ');
   const bucket = (col: string) => `MIN(${n - 1}, CAST((${col} - ${from}) / ${width} AS INTEGER))`;
 
-  const [totals, pay, online, vs, rs, bt] = await db.batch([
+  const [totals, pay, online, vs, rs, bt, prevTotals, prevPay] = await db.batch([
     db
       .prepare(`SELECT site_id, COUNT(DISTINCT visitor_id) AS v FROM sessions s WHERE site_id IN (${ids}) AND started_at >= ? AND ${notBot()} GROUP BY site_id`)
       .bind(...siteIds, from),
@@ -753,6 +822,16 @@ export async function sparklines(db: D1Database, siteIds: string[], period: stri
     db
       .prepare(`SELECT site_id, COUNT(DISTINCT visitor_id) AS n FROM sessions s WHERE site_id IN (${ids}) AND started_at >= ? AND NOT ${notBot()} GROUP BY site_id`)
       .bind(...siteIds, from),
+    ...(withPrev
+      ? [
+          db
+            .prepare(`SELECT site_id, COUNT(DISTINCT visitor_id) AS v FROM sessions s WHERE site_id IN (${ids}) AND started_at >= ? AND started_at < ? AND ${notBot()} GROUP BY site_id`)
+            .bind(...siteIds, from - span, from),
+          db
+            .prepare(`SELECT site_id, SUM(amount) AS r FROM payments WHERE site_id IN (${ids}) AND ts >= ? AND ts < ? GROUP BY site_id`)
+            .bind(...siteIds, from - span, from),
+        ]
+      : []),
   ]);
 
   const byId = (rows: unknown[], field: string) => new Map((rows as any[]).map((r) => [r.site_id, r[field] as number]));
@@ -760,10 +839,12 @@ export async function sparklines(db: D1Database, siteIds: string[], period: stri
   const r = byId(pay.results, 'r');
   const o = byId(online.results, 'n');
   const bots = byId(bt.results, 'n');
+  const pv = prevTotals && byId(prevTotals.results, 'v');
+  const pr = prevPay && byId(prevPay.results, 'r');
   const out = new Map(
     siteIds.map((id) => [
       id,
-      { id, visitors: v.get(id) ?? 0, bots: bots.get(id) ?? 0, revenue: r.get(id) ?? 0, online: o.get(id) ?? 0, series: Array.from({ length: n }, () => ({ visitors: 0, revenue: 0 })) },
+      { id, visitors: v.get(id) ?? 0, bots: bots.get(id) ?? 0, revenue: r.get(id) ?? 0, ...(pv && pr && { prevVisitors: pv.get(id) ?? 0, prevRevenue: pr.get(id) ?? 0 }), online: o.get(id) ?? 0, series: Array.from({ length: n }, () => ({ visitors: 0, revenue: 0 })) },
     ]),
   );
   for (const row of vs.results as any[]) out.get(row.site_id)!.series[row.b].visitors = row.v;

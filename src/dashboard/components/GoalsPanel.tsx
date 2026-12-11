@@ -5,6 +5,7 @@ import { api, qs, type BreakdownRow } from '../lib/api';
 import { ConfirmButton } from './ConfirmButton';
 import { displayName } from '../../shared/names';
 import { useDash } from '../lib/context';
+import { RowsSkeleton } from './Skeleton';
 import { countryName, fmtAgo, fmtDateTime, fmtDuration, fmtNumber, fmtPaidIn, fmtPct, goalName } from '../lib/format';
 import { renderLabel } from './Panel';
 import { ExportMenu, type ExportItem } from './ExportMenu';
@@ -40,9 +41,10 @@ export function GoalsPanel({
   const [pref, setTab] = usePref<Tab>('ml_tab_goals', 'goal');
   const [search, setSearch] = useState('');
   // Journey lists who paid; without a payment source it can only ever be empty.
-  const tabs = paid ? (['goal', 'funnel', 'flow', 'user', 'journey'] as const) : (['goal', 'funnel', 'flow', 'user'] as const);
-  const { site, q } = useDash();
-  const tab: Tab = !paid && pref === 'journey' ? 'goal' : pref;
+  // A public link only gets the aggregates: Paths, Users and Journey list people or need the owner's API.
+  const { site, q, shared } = useDash();
+  const tabs: readonly Tab[] = shared ? ['goal', 'funnel'] : paid ? ['goal', 'funnel', 'flow', 'user', 'journey'] : ['goal', 'funnel', 'flow', 'user'];
+  const tab: Tab = tabs.includes(pref) ? pref : 'goal';
   return (
     <div className="card min-w-0 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2 pb-3">
@@ -57,12 +59,12 @@ export function GoalsPanel({
           {(tab === 'user' || tab === 'journey') && (
             <input className="input sm:max-w-[220px]" placeholder="Search…" value={search} onChange={(e) => setSearch(e.target.value)} />
           )}
-          <ExportMenu
+          {!shared && <ExportMenu
             siteId={site.id}
             q={q}
             items={tab === 'goal' ? [{ label: 'Goals', hint: 'Visitors, completions and revenue per goal', params: { kind: 'breakdown', dim: 'goal' } }, ...VISITOR_EXPORTS] : VISITOR_EXPORTS}
             className="shrink-0 max-sm:ml-auto"
-          />
+          />}
         </div>
       </div>
       {tab === 'goal' && <Goals totalVisitors={totalVisitors} prevVisitors={prevVisitors} paid={paid} pins={pins} setPins={setPins} />}
@@ -87,10 +89,11 @@ function Goals({
   pins: string[];
   setPins: (next: string[]) => void;
 }) {
-  const { site, q, reloadKey, money, addFilter } = useDash();
-  const { data } = useApi<BreakdownRow[]>(`/api/sites/${site.id}/breakdown?${qs(q, { dim: 'goal' })}`, reloadKey);
+  const { site, base, shared, q, reloadKey, money, addFilter } = useDash();
+  const { data } = useApi<BreakdownRow[]>(`${base}/breakdown?${qs(q, { dim: 'goal' })}`, reloadKey);
   const [open, setOpen] = useState<string | null>(null);
-  if (!data) return <div className="h-40 animate-pulse" />;
+  if (!data) return <RowsSkeleton rows={5} />;
+  if (!data.length && shared) return <div className="p-8 text-center text-sm text-stone-500">No goals in this period.</div>;
   if (!data.length)
     return (
       <div className="flex flex-wrap items-center justify-between gap-3 px-2 pb-2 text-sm text-stone-600">
@@ -137,7 +140,7 @@ function Goals({
                   title={`Filter the dashboard to visitors who completed ${label}`}
                 >
                   <td className="py-2.5 pl-2">
-                    <button
+                    {!shared && <button
                       className={`flex h-7 w-7 items-center justify-center rounded-lg hover:bg-stone-100 ${pinned ? 'text-amber-700' : 'text-stone-300 hover:text-stone-500'}`}
                       onClick={(e) => {
                         e.stopPropagation();
@@ -149,7 +152,7 @@ function Goals({
                       <svg width="15" height="15" viewBox="0 0 24 24" fill={pinned ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="2" strokeLinejoin="round" aria-hidden="true">
                         <path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1 6.2L12 17.3 6.5 20.2l1-6.2L3 9.6l6.2-.9z" />
                       </svg>
-                    </button>
+                    </button>}
                   </td>
                   <td className="px-2 py-2.5">
                     <div className="flex items-center gap-2">
@@ -223,10 +226,10 @@ function RateChange({ cur, prevVisitors, prevTotal }: { cur: number; prevVisitor
 
 /** Top channels and referrers for one goal: which source drives it. */
 function GoalSources({ goal }: { goal: string }) {
-  const { site, q, reloadKey, addFilters } = useDash();
+  const { base, q, reloadKey, addFilters } = useDash();
   const scoped = { ...q, filters: { ...q.filters, goal } };
-  const channels = useApi<BreakdownRow[]>(`/api/sites/${site.id}/breakdown?${qs(scoped, { dim: 'channel', limit: 3 })}`, reloadKey).data;
-  const sources = useApi<BreakdownRow[]>(`/api/sites/${site.id}/breakdown?${qs(scoped, { dim: 'source', limit: 3 })}`, reloadKey).data;
+  const channels = useApi<BreakdownRow[]>(`${base}/breakdown?${qs(scoped, { dim: 'channel', limit: 3 })}`, reloadKey).data;
+  const sources = useApi<BreakdownRow[]>(`${base}/breakdown?${qs(scoped, { dim: 'source', limit: 3 })}`, reloadKey).data;
   const list = (title: string, rows: BreakdownRow[] | null, dim: 'channel' | 'source') => (
     <div className="min-w-[200px] flex-1">
       <div className="mb-1 text-xs font-medium text-stone-500">{title}</div>
@@ -263,18 +266,19 @@ interface FunnelDef {
 }
 
 function Funnels() {
-  const { site, q, reloadKey } = useDash();
+  const { site, base, shared, q, reloadKey } = useDash();
   const [version, setVersion] = useState(0);
-  const { data: funnels } = useApi<FunnelDef[]>(`/api/sites/${site.id}/funnels`, version);
+  const { data: funnels } = useApi<FunnelDef[]>(`${base}/funnels`, version);
   const [selected, setSelected] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const current = funnels?.find((f) => f.id === selected) ?? funnels?.[0];
   const { data: stats } = useApi<(FunnelDef['steps'][0] & { visitors: number })[]>(
-    current ? `/api/sites/${site.id}/funnels/${current.id}/stats?${qs(q)}` : null,
+    current ? `${base}/funnels/${current.id}/stats?${qs(q)}` : null,
     reloadKey + version,
   );
 
-  if (!funnels) return <div className="h-40 animate-pulse" />;
+  if (!funnels) return <RowsSkeleton rows={5} />;
+  if (shared && !funnels.length) return <div className="p-8 text-center text-sm text-stone-500">No funnels yet.</div>;
   if (creating || !funnels.length)
     return (
       <FunnelForm
@@ -297,10 +301,12 @@ function Funnels() {
             </option>
           ))}
         </select>
-        <button className="btn py-1.5" onClick={() => setCreating(true)}>
-          + New funnel
-        </button>
-        {current && (
+        {!shared && (
+          <button className="btn py-1.5" onClick={() => setCreating(true)}>
+            + New funnel
+          </button>
+        )}
+        {current && !shared && (
           <ConfirmButton
             className="ml-auto rounded-lg px-2 py-1.5 text-sm text-stone-500 hover:bg-red-50 hover:text-red-700"
             confirmLabel="Delete for good?"
@@ -554,7 +560,7 @@ function Journey({ search }: { search: string }) {
   const [rematch, setRematch] = useState<string | null>(null);
   const [reasons, setReasons] = useState<{ id: string; name: string | null; matched: boolean; reason: string | null }[]>([]);
   const { data } = useApi<any[]>(`/api/sites/${site.id}/customers?${qs(q)}`, reloadKey + version);
-  if (!data) return <div className="h-40 animate-pulse" />;
+  if (!data) return <RowsSkeleton rows={5} />;
   if (!data.length)
     return <div className="p-8 text-center text-sm text-stone-500">No payments in this period. Connect Dodo Payments or Stripe in site settings to see who paid and where they came from.</div>;
   const unmatched = data.filter((r) => !r.visitor_id).length;
@@ -696,7 +702,7 @@ function Users({ search }: { search: string }) {
   const [sort, setSort] = usePref<{ key: string; dir: Dir }>('ml_users_sort', { key: 'last_seen', dir: 'desc' });
   const onSort = (key: string) => setSort((s) => (s.key === key ? { key, dir: s.dir === 'asc' ? 'desc' : 'asc' } : { key, dir: 'desc' }));
   const { data, loading } = useApi<any[]>(`/api/sites/${site.id}/visitors?${qs(q, { sort: sort.key, dir: sort.dir })}`, reloadKey);
-  if (!data) return <div className="h-40 animate-pulse" />;
+  if (!data) return <RowsSkeleton rows={5} />;
   if (!data.length) return <div className="p-8 text-center text-sm text-stone-500">No visitors in this period.</div>;
   const rows = data.filter((r) => matches(r, search)).slice(0, all || search ? undefined : 10);
   return (
@@ -797,7 +803,7 @@ function Flows({ onFunnel }: { onFunnel: () => void }) {
     }
   };
   const { data } = useApi<FlowsData>(`/api/sites/${site.id}/flows?${qs(q, { depth, limit: 25 })}`, reloadKey);
-  if (!data) return <div className="h-40 animate-pulse" />;
+  if (!data) return <RowsSkeleton rows={5} />;
   const max = Math.max(1, ...data.flows.map((f) => f.sessions));
   return (
     <div>

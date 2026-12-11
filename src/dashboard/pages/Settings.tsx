@@ -4,7 +4,8 @@ import { ConfirmButton } from '../components/ConfirmButton';
 import { navigate } from '../App';
 import { Favicon } from '../components/Icons';
 import { CurrencySelect, TimezoneSelect } from '../components/SiteFields';
-import { buildAiPrompt } from '../lib/aiPrompt';
+import { BOT_SNIPPET, buildAiPrompt } from '../lib/aiPrompt';
+import { POLAR_API_VERSION } from '../../shared/polar';
 import { api, type SetupStatus, type Site } from '../lib/api';
 import { useApi } from '../lib/useApi';
 import { fmtMoney } from '../lib/format';
@@ -128,6 +129,10 @@ export function Settings({ siteId }: { siteId: string }) {
         dodo_webhook_secret: s.dodo_webhook_secret ?? '',
         dodo_product_ids: s.dodo_product_ids ?? '',
         stripe_webhook_secret: s.stripe_webhook_secret ?? '',
+        polar_webhook_secret: s.polar_webhook_secret ?? '',
+        polar_product_ids: s.polar_product_ids ?? '',
+        razorpay_webhook_secret: s.razorpay_webhook_secret ?? '',
+        razorpay_filter_ids: s.razorpay_filter_ids ?? '',
       });
     });
   }, [siteId]);
@@ -137,6 +142,12 @@ export function Settings({ siteId }: { siteId: string }) {
     try {
       const s = await api<Site>(`/api/sites/${siteId}`, { method: 'PATCH', json: patch });
       setSite(s);
+      if ('polar_webhook_secret' in patch) {
+        setForm((current) => ({ ...current, polar_webhook_secret: s.polar_webhook_secret ?? '' }));
+      }
+      if ('razorpay_webhook_secret' in patch) {
+        setForm((current) => ({ ...current, razorpay_webhook_secret: s.razorpay_webhook_secret ?? '' }));
+      }
       setSaved(msg);
       setTimeout(() => setSaved(''), 2000);
     } catch (e) {
@@ -148,7 +159,7 @@ export function Settings({ siteId }: { siteId: string }) {
   const set = (patch: Partial<Site>) => setForm({ ...form, ...patch });
 
   // A webhook secret saved on this page counts right away, without refetching the status.
-  const status = setup && { ...setup, payments: setup.payments || !!(site.dodo_webhook_secret || site.stripe_webhook_secret) };
+  const status = setup && { ...setup, payments: setup.payments || !!(site.dodo_webhook_secret || site.stripe_webhook_secret || site.polar_webhook_secret || site.razorpay_webhook_secret) };
   const done = status ? [!!status.firstVisit, !!status.lastGoal, status.payments, !!status.crawlers] : [];
   const day = (t: number) => new Date(t).toLocaleDateString('en', { day: 'numeric', month: 'short', year: 'numeric' });
   const goTab = (t: SettingsTab) => {
@@ -240,10 +251,20 @@ export function Settings({ siteId }: { siteId: string }) {
                   </p>
                 </div>
               </details>
-              <p className="mt-3 text-sm text-stone-500">
-                Your own visits aren't counted from any browser you've opened this dashboard in. For other devices (like your phone), open{' '}
-                <code>{site.domain}/?ml_ignore=true</code> once.
-              </p>
+              <div className="mt-3 flex flex-wrap items-center gap-3 text-sm text-stone-500">
+                <a
+                  href={`https://${site.domain}/?ml_ignore=true`}
+                  target="_blank"
+                  rel="noopener"
+                  className="rounded-lg border border-stone-300 bg-surface px-3 py-1.5 font-medium text-stone-700 hover:bg-stone-50"
+                >
+                  Stop tracking my visits on {site.domain}
+                </a>
+                <span>
+                  Browsers you've opened this dashboard in are already left out. For others (like your phone), this opens your site once and
+                  marks that browser, on any network (undo with <code>?ml_ignore=false</code>).
+                </span>
+              </div>
             </CheckStep>
 
             <CheckStep
@@ -276,19 +297,21 @@ window.minilytics('identify', { email: user.email, name: user.name });`}</Code>
               done={done[3]}
               status={status?.crawlers ? `Done · last crawler request ${day(status.crawlers)}` : 'No crawler requests yet · Google, GPTBot and Claude skip JavaScript'}
             >
-              <p className="mb-3 text-sm text-stone-500">Keep the API key on your server. Send the original request URL and user agent once per incoming request. Human user agents are ignored. Only the hostname and path are stored; query strings, IPs and raw user agents are not stored.</p>
-              <Code>{`await fetch('${origin}/api/v1/bots', {
-  method: 'POST',
-  headers: {
-    'Authorization': 'Bearer YOUR_SITE_API_KEY',
-    'Content-Type': 'application/json',
-  },
-  body: JSON.stringify({
-    url: request.url,
-    user_agent: request.headers.get('user-agent') || '',
-  }),
-});`}</Code>
-              <p className="mt-3 text-sm text-stone-500">Use the site API key under Connect payments → Other / API above. Run this in your backend’s supported background-task mechanism so reporting does not delay page responses. Bot identities are inferred from user agents and can be spoofed.</p>
+              <p className="mb-2 text-sm text-stone-500">
+                1. Add this site API key to your server’s environment as <code>MINILYTICS_API_KEY</code>. Keep it on the server, never in browser code.
+              </p>
+              <div className="mb-4">
+                <CopyField value={site.api_key} />
+              </div>
+              <p className="mb-3 text-sm text-stone-500">
+                2. In your backend (middleware, request handler…), forward requests from crawlers. Human visitors are skipped before sending, so this adds
+                no calls for them.
+              </p>
+              <Code label="server middleware">{BOT_SNIPPET(origin)}</Code>
+              <p className="mt-3 text-sm text-stone-500">
+                Run it in the background (don’t await it, or use your platform’s waitUntil) so pages aren’t slowed down. Only the hostname and path are
+                stored; query strings, IPs and raw user agents are not. Bot identities are inferred from user agents and can be spoofed.
+              </p>
             </CheckStep>
           </div>
         </>
@@ -321,6 +344,8 @@ window.minilytics('identify', { email: user.email, name: user.name });`}</Code>
           </button>
         </Section>
       )}
+
+      {tab === 'site' && <ShareSection site={site} origin={origin} onChange={(share_token) => setSite({ ...site, share_token })} onError={setError} />}
 
       {tab === 'site' && (
         <Section title="Import data" desc="Import historical visitors, pageviews, sources and revenue from DataFast or Plausible CSV / ZIP exports.">
@@ -382,7 +407,56 @@ function CheckStep({ id, title, done, status, children }: { id: string; title: s
   );
 }
 
-type Provider = 'dodo' | 'stripe' | 'api';
+/** Public read-only dashboard: a switch, and the link to copy once it's on. */
+function ShareSection({ site, origin, onChange, onError }: { site: Site; origin: string; onChange: (token: string | null) => void; onError: (msg: string) => void }) {
+  const [busy, setBusy] = useState(false);
+  const on = !!site.share_token;
+  const url = `${origin}/share/${site.share_token}`;
+  async function toggle() {
+    if (on && !confirm('Turn off the public link? Anyone who has it loses access, and turning it back on makes a new link.')) return;
+    setBusy(true);
+    onError('');
+    try {
+      const r = await api<{ share_token: string | null }>(`/api/sites/${site.id}/share`, { method: 'POST', json: { enabled: !on } });
+      onChange(r.share_token);
+    } catch (e) {
+      onError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <Section
+      title="Public dashboard"
+      desc="Share a read-only view of this site's analytics. Visitors' names, emails and profiles are never shown."
+    >
+      <label className="flex cursor-pointer items-center justify-between gap-4">
+        <span className="text-sm font-medium">{on ? 'Anyone with the link can view' : 'Only you can view'}</span>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={on}
+          aria-label="Share the dashboard publicly"
+          disabled={busy}
+          onClick={toggle}
+          className={`relative h-6 w-11 shrink-0 rounded-full transition-colors disabled:opacity-50 ${on ? 'bg-emerald-500' : 'bg-stone-300'}`}
+        >
+          <span className={`absolute left-0.5 top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform ${on ? 'translate-x-5' : ''}`} />
+        </button>
+      </label>
+      {on && (
+        <div className="mt-4 space-y-2">
+          <CopyField value={url} />
+          <a className="inline-block text-sm font-medium text-stone-500 hover:text-ink" href={url} target="_blank" rel="noopener">
+            Open the public page →
+          </a>
+        </div>
+      )}
+    </Section>
+  );
+}
+
+type Provider = 'dodo' | 'stripe' | 'polar' | 'razorpay' | 'api';
 
 interface RevenueProps {
   site: Site;
@@ -396,15 +470,22 @@ interface RevenueProps {
 /** Revenue attribution: pick the payment provider, see only its setup. */
 function Revenue(props: RevenueProps) {
   const { site } = props;
-  const [provider, setProvider] = useState<Provider>(site.stripe_webhook_secret && !site.dodo_webhook_secret ? 'stripe' : 'dodo');
+  const [provider, setProvider] = useState<Provider>(() => {
+    if (site.dodo_webhook_secret) return 'dodo';
+    if (site.stripe_webhook_secret) return 'stripe';
+    if (site.polar_webhook_secret) return 'polar';
+    return site.razorpay_webhook_secret ? 'razorpay' : 'dodo';
+  });
   const tabs: { id: Provider; label: string; icon: ReactNode; connected?: boolean }[] = [
     { id: 'dodo', label: 'Dodo Payments', icon: <Favicon domain="dodopayments.com" size={18} />, connected: !!site.dodo_webhook_secret },
     { id: 'stripe', label: 'Stripe', icon: <Favicon domain="stripe.com" size={18} />, connected: !!site.stripe_webhook_secret },
+    { id: 'polar', label: 'Polar', icon: <Favicon domain="polar.sh" size={18} />, connected: !!site.polar_webhook_secret },
+    { id: 'razorpay', label: 'Razorpay', icon: <Favicon domain="razorpay.com" size={18} />, connected: !!site.razorpay_webhook_secret },
     { id: 'api', label: 'Other / API', icon: <span className="font-mono text-xs text-stone-500">{'{ }'}</span> },
   ];
   return (
     <>
-      <div className="mb-5 grid grid-cols-3 gap-2">
+      <div className="mb-5 grid grid-cols-2 gap-2 sm:grid-cols-3">
         {tabs.map((t) => (
           <button
             key={t.id}
@@ -421,6 +502,8 @@ function Revenue(props: RevenueProps) {
       </div>
       {provider === 'dodo' && <DodoSetup {...props} />}
       {provider === 'stripe' && <StripeSetup {...props} />}
+      {provider === 'polar' && <PolarSetup key={site.id} {...props} />}
+      {provider === 'razorpay' && <RazorpaySetup {...props} />}
       {provider === 'api' && <ApiSetup {...props} />}
     </>
   );
@@ -627,6 +710,149 @@ function ApiSetup({ site, origin, onKeyRotated }: RevenueProps) {
     "email": "jane@acme.com"
   }'`}</Code>
       <ProviderFooter anchor="other-providers-api" note="Refunds, renewals and server-side goals are covered in the guide." />
+    </>
+  );
+}
+
+function PolarSetup({ site, origin, form, set, save }: RevenueProps) {
+  const [token, setToken] = useState('');
+  const [sandbox, setSandbox] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [progress, setProgress] = useState('');
+  const [importError, setImportError] = useState('');
+  const successUrl = `https://${site.domain}/thanks?checkout_id={CHECKOUT_ID}`;
+
+  async function importOrders() {
+    setImporting(true);
+    setImportError('');
+    let page: number | null = 1;
+    let processed = 0;
+    try {
+      while (page !== null) {
+        setProgress(`Importing page ${page} · ${processed} eligible orders processed`);
+        const result: { processed: number; nextPage: number | null } = await api(`/api/sites/${site.id}/import/polar`, {
+          method: 'POST', json: { token: token.trim(), page, sandbox },
+        });
+        processed += result.processed;
+        page = result.nextPage;
+      }
+      setProgress(`Import complete · ${processed} eligible orders processed`);
+      setToken('');
+    } catch (e) {
+      setProgress(`${processed} eligible orders processed`);
+      setImportError((e as Error).message);
+    } finally {
+      setImporting(false);
+    }
+  }
+
+  return (
+    <>
+      <Steps>
+        <Step n={1} title={<>In Polar → <b>Settings → Webhooks</b>, add a Raw endpoint. Select API version <code>{POLAR_API_VERSION}</code> and subscribe to <code>order.paid</code> and <code>order.refunded</code>.</>}>
+          <CopyField value={`${origin}/api/webhooks/polar/${site.id}`} />
+        </Step>
+        <Step n={2} title="Connect this site to Polar.">
+          <label className="block text-sm font-medium" htmlFor="polar-products">Product IDs</label>
+          <p className="text-stone-500">If this Polar organization sells for multiple sites, enter the product IDs that belong to {site.name}. A blank list accepts all products.</p>
+          <input id="polar-products" className="input font-mono" value={form.polar_product_ids ?? ''}
+            onChange={(e) => set({ polar_product_ids: e.target.value })} />
+          <p>Paste the webhook signing secret and save.</p>
+          <SecretField
+            value={form.polar_webhook_secret ?? ''}
+            configured={!!site.polar_webhook_secret}
+            onChange={(v) => set({ polar_webhook_secret: v })}
+            onSave={() => save({ polar_webhook_secret: form.polar_webhook_secret ?? '', polar_product_ids: form.polar_product_ids ?? '' }, 'Polar settings saved')}
+          />
+        </Step>
+        <Step n={3} title="Link orders to the visits that led to them.">
+          <p>Minilytics tags Polar Checkout Links automatically on pages that load the tracker. For server-created checkouts, pass the attribution cookies in the checkout metadata.</p>
+          <Code label="checkout.ts">{`const jar = await cookies(); // next/headers
+
+await polar.checkouts.create({
+  products: ['YOUR_POLAR_PRODUCT_ID'],
+  metadata: {
+    ml_visitor_id: jar.get('ml_vid')?.value ?? '',
+    ml_session_id: jar.get('ml_sid')?.value ?? '',
+  },
+  successUrl: '${successUrl}',
+});`}</Code>
+          <p className="text-stone-500">For either checkout type, send customers to this success URL with the tracker installed as a fallback.</p>
+          <CopyField value={successUrl} />
+        </Step>
+      </Steps>
+      <details className="mt-5 border-t border-stone-100 pt-4 text-sm">
+        <summary className="cursor-pointer font-medium text-stone-600">Import past Polar orders</summary>
+        <form className="mt-3 space-y-3" onSubmit={(e) => { e.preventDefault(); void importOrders(); }}>
+          <p className="text-stone-500">Use an organization access token with <code>orders:read</code>. Minilytics uses it for this import and merges orders it already has.</p>
+          <label className="block" htmlFor="polar-import-token">Polar access token</label>
+          <input id="polar-import-token" className="input font-mono" type="password" autoComplete="off" value={token}
+            onChange={(e) => setToken(e.target.value)} disabled={importing} required />
+          <label className="flex items-center gap-2">
+            <input type="checkbox" checked={sandbox} onChange={(e) => setSandbox(e.target.checked)} disabled={importing} />
+            Use Polar Sandbox
+          </label>
+          <button className="btn-dark" disabled={importing || !token.trim()}>{importing ? 'Importing…' : 'Import orders'}</button>
+          {progress && <p role="status" className="text-stone-500">{progress}</p>}
+          {importError && <p role="alert" className="text-red-600">{importError}</p>}
+        </form>
+      </details>
+      <ProviderFooter anchor="polar" note="Orders without a visitor match still count toward site revenue." />
+    </>
+  );
+}
+
+function RazorpaySetup({ site, origin, form, set, save }: RevenueProps) {
+  return (
+    <>
+      <Steps>
+        <Step
+          n={1}
+          title={
+            <>
+              In Razorpay → <b>Account &amp; Settings → Webhooks</b>, add this URL, type a secret, and select{' '}
+              <code>payment.captured</code>, <code>order.paid</code>, <code>payment_link.paid</code>,{' '}
+              <code>subscription.charged</code> and <code>refund.processed</code>:
+            </>
+          }
+        >
+          <CopyField value={`${origin}/api/webhooks/razorpay/${site.id}`} />
+        </Step>
+        <Step n={2} title="Connect this site to Razorpay.">
+          <label className="block text-sm font-medium" htmlFor="razorpay-filter">Payment link or plan IDs (optional)</label>
+          <p className="text-stone-500">
+            If this Razorpay account sells for several sites, list the payment links (<code>plink_…</code>) and subscription plans
+            (<code>plan_…</code>) that belong to {site.name}, or add <code>ml_site_id</code> to the notes below. Blank accepts all payments.
+          </p>
+          <input id="razorpay-filter" className="input font-mono" placeholder="plink_abc123, plan_def456" value={form.razorpay_filter_ids ?? ''}
+            onChange={(e) => set({ razorpay_filter_ids: e.target.value })} />
+          <p className="mt-3 text-sm font-medium">Webhook secret (the one you typed in Razorpay)</p>
+          <SecretField
+            value={form.razorpay_webhook_secret ?? ''}
+            configured={!!site.razorpay_webhook_secret}
+            onChange={(v) => set({ razorpay_webhook_secret: v })}
+            onSave={() => save({ razorpay_webhook_secret: form.razorpay_webhook_secret ?? '', razorpay_filter_ids: form.razorpay_filter_ids ?? '' }, 'Razorpay settings saved')}
+          />
+        </Step>
+        <Step n={3} title="Pass the visitor as notes on the order, payment link or subscription:">
+          <Code label="checkout.ts">{`const jar = await cookies(); // next/headers
+const notes = {
+  ml_visitor_id: jar.get('ml_vid')?.value ?? '',
+  ml_session_id: jar.get('ml_sid')?.value ?? '',
+  ml_site_id: '${site.id}', // only needed if one Razorpay account sells for several sites
+};
+
+await razorpay.orders.create({ amount: 49900, currency: 'INR', notes });
+// Payment links: razorpay.paymentLink.create({ ..., notes,
+//   callback_url: 'https://${site.domain}/thanks', callback_method: 'get' })`}</Code>
+          <p className="text-stone-500">
+            Razorpay Checkout in the browser? Put the same keys in its <code>notes</code> option. Payment links with a{' '}
+            <code>callback_url</code> on this site are also matched on the return page (Razorpay adds{' '}
+            <code>?razorpay_payment_id=</code>).
+          </p>
+        </Step>
+      </Steps>
+      <ProviderFooter anchor="razorpay" note="Payments in another currency are converted to this site's currency. No notes? Payments are still matched by return page, email or timing." />
     </>
   );
 }
