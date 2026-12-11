@@ -23,6 +23,9 @@ function fakeDb() {
     return [];
   };
   const prepare = (sql: string) => ({
+    // Unbound reads (the panel password and its version) find nothing: this fake has no auth_settings.
+    first: async () => exec(sql, [])[0] ?? null,
+    all: async () => ({ results: exec(sql, []) }),
     bind: (...args: any[]) => ({
       sql,
       args,

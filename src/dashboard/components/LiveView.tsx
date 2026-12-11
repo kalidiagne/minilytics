@@ -1,4 +1,5 @@
 import maplibregl from 'maplibre-gl';
+import { Glyph } from './Glyph';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { displayName, persona } from '../../shared/names';
@@ -102,7 +103,7 @@ function markerElement(v: LiveVisitor, onClick: () => void): HTMLElement {
 }
 
 export default function LiveView({ onClose }: { onClose: () => void }) {
-  const { site, money, openVisitor } = useDash();
+  const { site, base, money, openVisitor } = useDash();
   const rootRef = useRef<HTMLDivElement>(null);
   const mapEl = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
@@ -124,7 +125,7 @@ export default function LiveView({ onClose }: { onClose: () => void }) {
   // ---- data polling
   const load = useCallback(async () => {
     try {
-      const d = await api<Realtime>(`/api/sites/${site.id}/realtime`);
+      const d = await api<Realtime>(`${base}/realtime`);
       const vids = new Set(d.visitors.map((v) => v.visitor_id));
       const pays = new Set(d.feed.filter((f) => f.type === 'payment').map((f) => f.id));
       if (knownVisitors.current && soundRef.current) {
@@ -138,7 +139,7 @@ export default function LiveView({ onClose }: { onClose: () => void }) {
     } catch (e) {
       setError((e as Error).message);
     }
-  }, [site.id]);
+  }, [base]);
 
   useEffect(() => {
     load();
@@ -368,7 +369,7 @@ export default function LiveView({ onClose }: { onClose: () => void }) {
             <button
               key={f.id}
               onClick={() => focus(f)}
-              className={`flex w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left text-[13px] leading-snug ${
+              className={`flex w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left text-[0.8125rem] leading-snug ${
                 dark ? 'hover:bg-white/10' : 'hover:bg-stone-100'
               } ${f.visitor_id && f.visitor_id === highlight ? (dark ? 'bg-white/10' : 'bg-stone-100') : ''}`}
             >

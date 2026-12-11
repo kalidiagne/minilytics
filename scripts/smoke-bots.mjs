@@ -19,7 +19,8 @@ try {
   assert.equal((await report(null)).status, 400);
   assert.equal((await report({ url: 'https://notbot-smoke.example/', user_agent: 'GPTBot' })).status, 403);
   assert.equal((await report({ url: 'ftp://bot-smoke.example/', user_agent: 'GPTBot' })).status, 403);
-  assert.equal((await report({ url: 'https://bot-smoke.example/', user_agent: 'x'.repeat(5000) })).status, 413);
+  assert.equal((await report({ url: 'https://bot-smoke.example/', user_agent: 'x'.repeat(5000) })).status, 400);
+  assert.equal((await report({ url: 'https://bot-smoke.example/', user_agent: 'x'.repeat(300_000) })).status, 413);
   for (const user_agent of ['GPTBot/1.0', 'GPTBot/1.0', 'Googlebot/2.1', 'ChatGPT-User/1.0']) {
     assert.equal((await report({ url: 'https://bot-smoke.example/pricing/?email=private@example.com', user_agent })).status, 202);
   }
@@ -29,7 +30,9 @@ try {
   assert.equal(stats.total.bots, 3);
   assert.deepEqual(stats.pages, [{ path: '/pricing', requests: 4 }]);
   assert.equal(stats.bots.find(x => x.bot === 'GPTBot').requests, 2);
+  // Latest crawls are the raw requests, one row each: GPTBot twice on /pricing is two rows.
   assert.equal(stats.recent.length, 4);
+  assert.equal(stats.recent.filter(x => x.bot === 'GPTBot').length, 2);
   assert.equal(stats.traffic.reduce((n, r) => n + r.requests, 0), 4);
   assert.deepEqual(stats.pageOptions, stats.pages);
   const summary = await call(`/api/sites/${site.id}/bots?period=today&summary=1`);
@@ -58,12 +61,19 @@ try {
   assert.equal((await fetch(base + `/api/sites/${site.id}/bots?page_paths={}`, { headers: { cookie } })).status, 400);
   const largeFilters = await call(`/api/sites/${site.id}/bots?period=today&bot_names=${encodeURIComponent(JSON.stringify(['GPTBot', ...Array.from({ length: 99 }, (_, i) => 'bot' + i)]))}&page_paths=${encodeURIComponent(JSON.stringify(['/pricing', ...Array.from({ length: 99 }, (_, i) => '/page' + i)]))}`);
   assert.equal(largeFilters.total.requests, 2);
+  // A batch counts every hit, merging repeats, and rejects the whole batch if one hit is off-site.
+  assert.equal((await report({ hits: [{ url: 'https://bot-smoke.example/docs', user_agent: 'ClaudeBot/1.0' }, { url: 'https://bot-smoke.example/docs', user_agent: 'ClaudeBot/1.0' }, { url: 'https://bot-smoke.example/docs', user_agent: 'Mozilla/5.0 Chrome/129.0 Safari/537.36' }] })).status, 202);
+  assert.equal((await report({ hits: [{ url: 'https://bot-smoke.example/', user_agent: 'GPTBot' }, { url: 'https://evil.example/', user_agent: 'GPTBot' }] })).status, 403);
+  assert.equal((await report({ hits: Array.from({ length: 101 }, () => ({ url: 'https://bot-smoke.example/', user_agent: 'GPTBot' })) })).status, 400);
+  const batched = await call(`/api/sites/${site.id}/bots?period=today&r=batch`);
+  assert.equal(batched.total.requests, 6);
+  assert.equal(batched.bots.find(x => x.bot === 'ClaudeBot').requests, 2);
   assert.equal((await report({ url: 'https://app.bot-smoke.example/pricing', user_agent: 'GPTBot/1.0' })).status, 202);
   // Same query again: served from the one-minute cache until a refresh key changes it.
   assert.equal((await call(`/api/sites/${site.id}/bots?period=today`)).total.requests, 4);
   const crossHost = await call(`/api/sites/${site.id}/bots?period=today&r=1`);
-  assert.deepEqual(crossHost.pages, [{ path: '/pricing', requests: 5 }]);
-  assert.equal(crossHost.pageTraffic.reduce((n, r) => n + r.requests, 0), 5);
+  assert.deepEqual(crossHost.pages.find((p) => p.path === '/pricing'), { path: '/pricing', requests: 5 });
+  assert.equal(crossHost.pageTraffic.reduce((n, r) => n + r.requests, 0), 7); // 5 on /pricing + the batch's 2 on /docs
   const humanBot = await fetch(base + '/api/event', { method: 'POST', headers: { 'user-agent': 'Claude-User/1.0' }, body: JSON.stringify({ w: site.id, u: 'https://bot-smoke.example/', t: 'pageview', vid: 'claude-visitor', sid: 'claude-session' }) });
   assert.equal(humanBot.status, 202);
   const human = await call(`/api/sites/${site.id}/overview?period=today`);

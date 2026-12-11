@@ -21,7 +21,7 @@ export function CopyButton({ text, label = 'Copy', className = '' }: { text: str
 /** A code block with a small header bar, so the copy button never covers the code. */
 export function Code({ label, children }: { label?: string; children: string }) {
   return (
-    <div className="overflow-hidden rounded-xl bg-stone-900">
+    <div className="keep-light overflow-hidden rounded-xl bg-stone-900 dark:ring-1 dark:ring-white/10">
       <div className="flex items-center justify-between border-b border-white/10 px-4 py-1.5">
         <span className="font-mono text-xs text-stone-400">{label}</span>
         <CopyButton text={children} className={`${SMALL_BUTTON} text-stone-300 hover:bg-white/10 hover:text-white`} />

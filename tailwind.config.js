@@ -20,7 +20,7 @@ export default {
         visitorsSoft: v('visitors-soft'),
         stone: scale('stone', [50, 100, 200, 300, 400, 500, 600, 700, 800, 900]),
         // ponytail: zinc is an alias of stone so older zinc-* classes follow the theme too.
-        zinc: scale('stone', [50, 100, 200, 300, 400, 500, 600, 700, 800, 900]),
+        zinc: { ...scale('stone', [50, 100, 200, 300, 400, 500, 600, 700, 800, 900]), 950: '#0c0a09' },
         amber: scale('amber', [50, 200, 500, 700, 800, 900]),
         red: scale('red', [50, 200, 500, 600, 700]),
         emerald: scale('emerald', [50, 100, 200, 500, 600, 700, 800]),

@@ -53,7 +53,7 @@ function provider(bot: string): string {
 }
 
 export function BotAnalytics({ embedded = false }: { embedded?: boolean }) {
-  const { site, q, reloadKey } = useDash();
+  const { site, base, shared, q, reloadKey } = useDash();
   const [active, setActive] = useState<Group>('answers');
   // null means all; [] deliberately means none.
   const [selectedBots, setSelectedBots] = useState<string[] | null>(null);
@@ -77,7 +77,7 @@ export function BotAnalytics({ embedded = false }: { embedded?: boolean }) {
     return () => { document.removeEventListener('pointerdown', close); document.removeEventListener('keydown', escape); };
   }, [menu]);
   // The server caches crawler stats for a minute; a manual refresh (reloadKey) asks for a fresh copy.
-  const url = `/api/sites/${site.id}/bots?${qs({ ...q, filters: {} })}${reloadKey ? `&r=${reloadKey}` : ''}`;
+  const url = `${base}/bots?${qs({ ...q, filters: {} })}${reloadKey ? `&r=${reloadKey}` : ''}`;
   // Group counts and the crawler picker: a cheap summary of the whole period, whatever group is open.
   const { data: all, error: baseError } = useApi<Pick<BotData, 'total' | 'bots'>>(`${url}&summary=1`, reloadKey);
   const extra: Record<string, string> = { bot_group: active };
@@ -132,7 +132,7 @@ export function BotAnalytics({ embedded = false }: { embedded?: boolean }) {
   if (all && all.total.requests === 0) {
     return <div className={`flex flex-wrap items-center justify-between gap-2 rounded-xl bg-stone-50 px-4 py-3 text-sm text-stone-600 ${embedded ? '' : 'card mt-6'}`}>
       <span>No crawler requests in this period. Google, GPTBot and Claude skip JavaScript, so they need one server-side call.</span>
-      <button className="font-medium hover:text-ink" onClick={() => navigate(`/site/${site.id}/settings?tab=setup&step=crawlers`)}>Set up crawler reporting →</button>
+      {!shared && <button className="font-medium hover:text-ink" onClick={() => navigate(`/site/${site.id}/settings?tab=setup&step=crawlers`)}>Set up crawler reporting →</button>}
     </div>;
   }
 

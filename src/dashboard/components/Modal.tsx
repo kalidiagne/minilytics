@@ -1,4 +1,5 @@
 import { useEffect, type ReactNode } from 'react';
+import { Glyph } from './Glyph';
 
 /** Centered dialog on desktop, bottom sheet on phones. The header stays put and only the body scrolls. */
 export function Modal({

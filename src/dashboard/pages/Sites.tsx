@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { navigate, useMe } from '../App';
 import { ConnectAI } from '../components/ConnectAI';
 import { Favicon } from '../components/Icons';
@@ -42,9 +42,42 @@ export function Sites() {
   const [period, setPeriod] = usePref('ml_sites_period', '30d');
   const [view, setView] = usePref<'table' | 'cards'>('ml_sites_view', 'table');
   const [reloadKey, setReloadKey] = useState(0);
+  // The minute-by-minute refresh skips the previous period (it barely moves, and reading it again costs as much as
+  // the current one): the change shown keeps the figures from the last full load.
+  const [auto, setAuto] = useState(false);
   const { data: sites, loading: loadingSites } = useApi<Site[]>('/api/sites', reloadKey);
-  const { data: sparks, loading: loadingSparks } = useApi<SiteSpark[]>(`/api/sites-overview?period=${period}`, reloadKey);
+  const { data: raw, loading: loadingSparks } = useApi<RawSpark[]>(`/api/sites-overview?period=${period}${auto ? '&prev=0' : ''}`, reloadKey);
+  const lastPrev = useRef(new Map<string, Pick<SiteSpark, 'prevVisitors' | 'prevRevenue'>>());
+  const sparks = useMemo<SiteSpark[] | null>(() => {
+    if (!raw) return null;
+    if (raw.every((s) => s.prevVisitors !== undefined)) {
+      lastPrev.current = new Map(raw.map((s) => [s.id, { prevVisitors: s.prevVisitors!, prevRevenue: s.prevRevenue! }]));
+      return raw as SiteSpark[];
+    }
+    return raw.map((s) => ({ ...s, ...(lastPrev.current.get(s.id) ?? { prevVisitors: 0, prevRevenue: 0 }) }));
+  }, [raw]);
   const loading = loadingSites || loadingSparks;
+  const reload = () => (setAuto(false), setReloadKey((k) => k + 1));
+
+  // Arranging the cards: moved with the arrows, saved on Done. Sites come back from the server in the saved order.
+  const [arranging, setArranging] = useState(false);
+  const [order, setOrder] = useState<string[] | null>(null);
+  const [orderError, setOrderError] = useState<string | null>(null);
+  const shown = useMemo(() => {
+    if (!sites || !order) return sites;
+    const rank = new Map(order.map((id, i) => [id, i]));
+    return [...sites].sort((a, b) => (rank.get(a.id) ?? 1e9) - (rank.get(b.id) ?? 1e9));
+  }, [sites, order]);
+  async function saveOrder() {
+    if (!order) return setArranging(false);
+    setOrderError(null);
+    try {
+      await api('/api/sites-order', { method: 'PUT', json: { ids: order } });
+      setArranging(false);
+    } catch (e) {
+      setOrderError(`Couldn't save the order: ${(e as Error).message}`);
+    }
+  }
 
   useEffect(() => {
     if (sites && !sites.length) setAdding(true);
@@ -52,7 +85,11 @@ export function Sites() {
 
   // Keep the numbers fresh while the page sits open.
   useEffect(() => {
-    const t = setInterval(() => document.visibilityState === 'visible' && setReloadKey((k) => k + 1), AUTO_REFRESH_MS);
+    const t = setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      setAuto(true);
+      setReloadKey((k) => k + 1);
+    }, AUTO_REFRESH_MS);
     return () => clearInterval(t);
   }, []);
 
@@ -72,6 +109,13 @@ export function Sites() {
             {me.user.email}
           </button>
         )}
+        <button className="btn max-sm:h-10 max-sm:w-10 max-sm:px-0" onClick={() => navigate('/account')} title="Account: name, password, notifications">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <circle cx="12" cy="8" r="4" />
+            <path d="M4 21a8 8 0 0 1 16 0" />
+          </svg>
+          <span className="max-sm:sr-only">Account</span>
+        </button>
         <button className="btn max-sm:h-10 max-sm:w-10 max-sm:px-0" onClick={logout} title="Log out">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="sm:hidden" aria-hidden="true">
             <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9" />
@@ -93,7 +137,7 @@ export function Sites() {
         <div className="flex flex-wrap items-center gap-2">
           <div className="tabs">
             {PERIODS.map((p) => (
-              <button key={p.value} className={`tab ${period === p.value ? 'tab-active' : ''}`} onClick={() => setPeriod(p.value)}>
+              <button key={p.value} className={`tab ${period === p.value ? 'tab-active' : ''}`} onClick={() => (setAuto(false), setPeriod(p.value))}>
                 {p.label}
               </button>
             ))}
@@ -115,7 +159,20 @@ export function Sites() {
               </button>
             ))}
           </div>
-          <button className="btn h-10 w-10 px-0" onClick={() => setReloadKey((k) => k + 1)} aria-label="Refresh" title="Refresh">
+          {view === 'cards' && sites && sites.length > 1 && !arranging && (
+            <button
+              className="btn h-10 px-3"
+              onClick={() => {
+                setOrder(shown?.map((s) => s.id) ?? null);
+                setOrderError(null);
+                setArranging(true);
+              }}
+              title="Put the cards in the order you want"
+            >
+              Arrange
+            </button>
+          )}
+          <button className="btn h-10 w-10 px-0" onClick={reload} aria-label="Refresh" title="Refresh (also every minute)">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className={loading ? 'animate-spin' : ''}>
               <path d="M21 12a9 9 0 1 1-3-6.7L21 8" />
               <path d="M21 3v5h-5" />
@@ -124,21 +181,54 @@ export function Sites() {
         </div>
       </div>
 
+      {arranging && (
+        <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-stone-200 bg-surface px-4 py-3">
+          <p className="text-sm text-stone-600">Use the arrows on each card to move it. The table view always sorts by visitors.</p>
+          <div className="flex items-center gap-2">
+            <button className="btn" onClick={() => (setOrder(null), setArranging(false))}>
+              Cancel
+            </button>
+            <button className="btn-dark" onClick={saveOrder}>
+              Done
+            </button>
+          </div>
+          {orderError && (
+            <p role="alert" className="w-full text-sm text-red-600">
+              {orderError}
+            </p>
+          )}
+        </div>
+      )}
+
       {view === 'table' && sites && sites.length > 0 && <SitesTable sites={sites} bySite={bySite} />}
 
       <div className={`mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-3 ${view === 'table' && sites?.length ? 'hidden' : ''}`}>
-        {sites?.map((s) => {
+        {shown?.map((s, i) => {
           const spark = bySite.get(s.id);
           return (
-            <button key={s.id} onClick={() => navigate(`/site/${s.id}`)} className="card min-w-0 p-5 text-left transition hover:border-stone-300 hover:shadow-md">
+            <div
+              key={s.id}
+              role="link"
+              tabIndex={0}
+              onClick={() => !arranging && navigate(`/site/${s.id}`)}
+              onKeyDown={(e) => e.key === 'Enter' && !arranging && navigate(`/site/${s.id}`)}
+              className={`card min-w-0 p-5 text-left transition ${arranging ? '' : 'cursor-pointer hover:border-stone-300 hover:shadow-md'}`}
+            >
               <div className="flex items-center gap-3">
                 <Favicon domain={s.domain} size={22} />
                 <div className="min-w-0 flex-1 truncate text-sm font-semibold">{s.name}</div>
                 {!!spark?.online && <Online n={spark.online} />}
+                {arranging && (
+                  <span className="flex shrink-0 items-center gap-0.5 text-stone-500">
+                    <ArrangeArrow dir="left" label={`Move ${s.name} earlier`} disabled={i === 0} onClick={() => setOrder((o) => o && moveId(o, s.id, i - 1))} />
+                    <ArrangeArrow dir="right" label={`Move ${s.name} later`} disabled={i === shown.length - 1} onClick={() => setOrder((o) => o && moveId(o, s.id, i + 1))} />
+                  </span>
+                )}
               </div>
               <Sparkline series={spark?.series} />
               <Totals visitors={spark?.visitors} revenue={spark ? [{ currency: s.currency, amount: spark.revenue }] : undefined} />
-            </button>
+              {spark && <Delta cur={spark.visitors} prev={spark.prevVisitors} what="visitors" />}
+            </div>
           );
         })}
         {sites && !sites.length && (
@@ -160,7 +250,7 @@ function SummaryStrip({ sites, sparks }: { sites: Site[]; sparks: SiteSpark[] | 
     revenue.set(c, (revenue.get(c) ?? 0) + s.revenue);
   }
   const paid = [...revenue].filter(([, a]) => a !== 0);
-  const connected = sites.filter((s) => s.dodo_webhook_secret || s.stripe_webhook_secret).length;
+  const connected = sites.filter((s) => s.dodo_webhook_secret || s.stripe_webhook_secret || s.polar_webhook_secret || s.razorpay_webhook_secret).length;
   const visitors = sparks?.reduce((n, s) => n + s.visitors, 0) ?? 0;
   const bots = sparks?.reduce((n, s) => n + (s.bots ?? 0), 0) ?? 0;
   const top = sparks?.reduce<SiteSpark | null>((a, s) => (!a || s.visitors > a.visitors ? s : a), null);
@@ -173,6 +263,7 @@ function SummaryStrip({ sites, sparks }: { sites: Site[]; sparks: SiteSpark[] | 
       <div className={cell}>
         <div className="text-sm text-stone-500">Visitors, all sites</div>
         <div className={big}>{sparks ? fmtNumber(visitors) : '—'}</div>
+        {sparks && <Delta cur={visitors} prev={sparks.reduce((n, s) => n + s.prevVisitors, 0)} what="visitors" />}
         {!!bots && <div className="text-xs text-stone-500">+{fmtNumber(bots)} bots filtered</div>}
       </div>
       <div className={cell}>
@@ -217,7 +308,7 @@ function SitesTable({ sites, bySite }: { sites: Site[]; bySite: Map<string, Site
         <tbody>
           {rows.map((s) => {
             const spark = bySite.get(s.id);
-            const connected = !!(s.dodo_webhook_secret || s.stripe_webhook_secret || spark?.revenue);
+            const connected = !!(s.dodo_webhook_secret || s.stripe_webhook_secret || s.polar_webhook_secret || s.razorpay_webhook_secret || spark?.revenue);
             return (
               <tr key={s.id} className="cursor-pointer border-t border-stone-100 hover:bg-stone-50" onClick={() => navigate(`/site/${s.id}`)}>
                 <td className="px-4 py-2.5 sm:px-5">
@@ -235,7 +326,10 @@ function SitesTable({ sites, bySite }: { sites: Site[]; bySite: Map<string, Site
                 <td className="px-3 py-1 max-sm:hidden">
                   <Sparkline series={spark?.series} className="h-9 w-36" />
                 </td>
-                <td className="px-3 py-2.5 text-right text-[15px] font-semibold tabular-nums">{spark ? fmtNumber(spark.visitors) : '—'}</td>
+                <td className="px-3 py-2.5 text-right text-[15px] font-semibold tabular-nums">
+                  {spark ? fmtNumber(spark.visitors) : '—'}
+                  {spark && <Delta cur={spark.visitors} prev={spark.prevVisitors} what="visitors" className="block text-right font-normal" />}
+                </td>
                 <td className="px-4 py-2.5 text-right tabular-nums text-stone-600 sm:px-3">
                   {!spark ? '—' : connected ? fmtMoney(spark.revenue, s.currency, currencyDecimals(s.currency), true) : (
                     // $0 means connected but no payments yet; this means no payment source at all.
@@ -346,5 +440,46 @@ function AddSite({ open, onClose }: { open: boolean; onClose: () => void }) {
         </button>
       </form>
     </Modal>
+  );
+}
+
+type RawSpark = Omit<SiteSpark, 'prevVisitors' | 'prevRevenue'> & Partial<Pick<SiteSpark, 'prevVisitors' | 'prevRevenue'>>;
+
+/** Change against the equal period just before. Nothing when there's nothing to compare against. */
+function Delta({ cur, prev, what, className = '' }: { cur: number; prev: number; what: string; className?: string }) {
+  if (!prev) return null;
+  const pct = Math.round(((cur - prev) / prev) * 100);
+  const up = pct >= 0;
+  return (
+    <span className={`text-xs tabular-nums ${up ? 'text-emerald-700' : 'text-red-600'} ${className}`} title={`${fmtNumber(prev)} ${what} in the previous period`}>
+      {up ? '↑' : '↓'} {Math.abs(pct)}%<span className="sr-only"> vs previous period</span>
+    </span>
+  );
+}
+
+function moveId(ids: string[], id: string, to: number) {
+  const from = ids.indexOf(id);
+  if (from < 0 || to < 0 || to >= ids.length || from === to) return ids;
+  const next = ids.filter((x) => x !== id);
+  next.splice(to, 0, id);
+  return next;
+}
+
+function ArrangeArrow({ dir, label, disabled, onClick }: { dir: 'left' | 'right'; label: string; disabled: boolean; onClick: () => void }) {
+  return (
+    <button
+      className="flex h-8 w-8 items-center justify-center rounded-lg hover:bg-stone-100 hover:text-ink disabled:opacity-30 disabled:hover:bg-transparent"
+      onClick={(e) => {
+        e.stopPropagation();
+        onClick();
+      }}
+      disabled={disabled}
+      aria-label={label}
+      title={label}
+    >
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true" className={dir === 'left' ? 'rotate-180' : ''}>
+        <path d="M5 12h14M13 6l6 6-6 6" />
+      </svg>
+    </button>
   );
 }

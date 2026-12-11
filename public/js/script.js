@@ -194,7 +194,7 @@
     pageview();
   });
 
-  // ---- goals, outbound links, Dodo / Stripe checkout links
+  // ---- goals, outbound links, checkout links
   // Events are timed when the server receives them. A goal sent on page load (or right after an
   // app navigation, before the deferred pageview) would race its pageview and land first, so the
   // journey reads goal-then-view and a "page, then goal" funnel misses the visitor. So the page's
@@ -353,8 +353,8 @@
     if (!id.vid) return {}; // cookieless, before the first pageview is recorded
     return { ml_visitor_id: id.vid, ml_session_id: id.sid };
   }
-  // Checkout links carry the visitor: Dodo links as metadata, Stripe payment links (buy.stripe.com) in
-  // client_reference_id, unless the site already sets its own. They're tagged as soon as they appear on the
+  // Checkout links carry the visitor. Keep the merchant's own reference ID if it already exists.
+  // Links are tagged as soon as they appear on the
   // page, not just on click, because other scripts (e.g. Umami's click tracking) may copy the href and
   // navigate before our click handler runs.
   function tagCheckoutLink(a) {
@@ -370,13 +370,18 @@
         var ref = q.get('client_reference_id');
         if (ref && ref.indexOf('ml_') !== 0) return;
         q.set('client_reference_id', 'ml_' + att.ml_visitor_id + '__' + att.ml_session_id);
+      } else if ((u.hostname === 'buy.polar.sh' || u.hostname === 'sandbox.polar.sh') && /^\/polar_cl_/.test(u.pathname)) {
+        var polarRef = q.get('reference_id');
+        var prefix = 'ml_polar_' + siteId + '__';
+        if (polarRef && polarRef.indexOf(prefix) !== 0) return;
+        q.set('reference_id', prefix + att.ml_visitor_id + '__' + att.ml_session_id);
       } else return;
       var next = u.toString();
       if (a.href !== next) a.href = next;
     } catch (e) {}
   }
   function tagCheckoutLinks() {
-    var links = d.querySelectorAll('a[href*="dodopayments.com"], a[href*="buy.stripe.com"]');
+    var links = d.querySelectorAll('a[href*="dodopayments.com"], a[href*="buy.stripe.com"], a[href*="polar.sh"]');
     for (var i = 0; i < links.length; i++) tagCheckoutLink(links[i]);
   }
   var tagQueued = false;

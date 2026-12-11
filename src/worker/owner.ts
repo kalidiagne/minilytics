@@ -1,5 +1,6 @@
 import type { Context } from 'hono';
 import type { User } from './auth';
+import { ipKey } from './cookieless';
 import type { AppEnv, Site } from './env';
 import { keyedHash } from './lib/crypto';
 
@@ -20,13 +21,15 @@ export function clientIp(c: Context<AppEnv>): string {
 
 /**
  * A keyed hash of IP + browser, so the raw IP is never stored. Keyed with SESSION_SECRET: there are only 4 billion
- * IPv4 addresses, so a plain hash could be reversed by trying them all. Null when there's nothing to go on.
+ * IPv4 addresses, so a plain hash could be reversed by trying them all. IPv6 counts by its /64 prefix, which stays
+ * the same while the browser rotates the rest of the address. Null when there's nothing to go on.
  */
 async function fingerprint(c: Context<AppEnv>): Promise<string | null> {
   const ip = clientIp(c);
   const ua = c.req.header('user-agent') ?? '';
   if (!ip || !ua || !c.env.SESSION_SECRET) return null;
-  return keyedHash(`${c.env.SESSION_SECRET}\nowner-device`, `${ip}|${ua}`);
+  return keyedHash(`${c.env.SESSION_SECRET}
+owner-device`, `${ipKey(ip)}|${ua}`);
 }
 
 /** Sites with no owner (self-hosted, or legacy hosted sites) belong to the admin. */

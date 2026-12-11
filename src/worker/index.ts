@@ -4,29 +4,46 @@ import { bodyLimit } from 'hono/body-limit';
 import { handleEvent } from './collect';
 import { forgetSite, type AppEnv, type Env, type Site } from './env';
 import {
+  ipBucket,
+  clearAuthFailures,
   clearSession,
   crossSiteRequest,
   currentUser,
   googleCallback,
   googleStart,
   isHosted,
+  isSessionSecretStrong,
+  MAX_FAILURES,
+  MIN_PASSWORD_LENGTH,
   passwordLogin,
+  recordAuthAttempt,
   requireUser,
+  setAdminPassword,
   siteAccessSql,
+  SITE_ORDER,
+  verifyAdminPassword,
 } from './auth';
 import { billingWebhook, checkout, planInfo } from './billing';
-import { randomId } from './lib/crypto';
+import { passwordsMatch, randomId } from './lib/crypto';
 import { handleDodoWebhook, handleGoalApi, handlePaymentApi, handleStripeWebhook, learnDodoProducts, rematchPayments } from './payments';
 import { rememberOwnerDevice } from './owner';
 import { mcpOther, mcpPost } from './mcp';
 import { authorizePage, authorizeSubmit, authServerMetadata, protectedResourceMetadata, registerClient, revoke, token } from './oauth';
 import { createPersonalToken, listTokens, revokeGrant } from './tokens';
-import { convertForeignPayments } from './fx';
+import { convertForeignPayments, getRate } from './fx';
 import { handleClearDatafastImport, handleImportBatch } from './importer';
 import { breakdown, customers, flows, funnel, makeCtx, notBot, overview, realtime, sparklines, visitorProfile, visitors, type FunnelStep } from './stats';
 import { csvStream, EXPORT_KINDS, exportPager } from './export';
+import { handlePolarImport, handlePolarWebhook } from './polar';
+import { handleRazorpayWebhook } from './razorpay';
+import { polarId } from '../shared/polar';
+import { NOTE_ICONS } from '../shared/noteIcons';
+import { parseDay } from './lib/time';
 
-import { collectBot, botStats, pruneBotRequests } from './bots';
+import { collectBot, botStats, pruneBotRequests, MAX_BODY as BOT_MAX_BODY } from './bots';
+import { flushPushAfter, pushRoutes } from './push';
+import { cleanName, displayName, NAME_MAX, setDisplayName } from './profile';
+import { newShareToken, shareRoutes } from './share';
 
 const app = new Hono<AppEnv>();
 
@@ -65,11 +82,16 @@ app.use('/api/*', async (c, next) => {
 
 app.use('/api/event', cors({ origin: '*', allowMethods: ['POST', 'OPTIONS'], maxAge: 86400 }));
 app.post('/api/event', handleEvent);
+// New payments are announced to the owner's devices once the webhook has answered.
+app.use('/api/webhooks/*', flushPushAfter);
+app.use('/api/v1/payments', flushPushAfter);
 app.post('/api/webhooks/dodo/:siteId', handleDodoWebhook);
 app.post('/api/webhooks/stripe/:siteId', handleStripeWebhook);
+app.post('/api/webhooks/polar/:siteId', handlePolarWebhook);
+app.post('/api/webhooks/razorpay/:siteId', handleRazorpayWebhook);
 app.post('/api/v1/payments', handlePaymentApi);
 app.post('/api/v1/goals', handleGoalApi);
-app.post('/api/v1/bots', bodyLimit({ maxSize: 4096, onError: c => c.json({ error: 'Payload too large' }, 413) }), collectBot);
+app.post('/api/v1/bots', bodyLimit({ maxSize: BOT_MAX_BODY, onError: c => c.json({ error: 'Payload too large' }, 413) }), collectBot);
 
 // ---------- AI assistants: MCP server + the OAuth flow that hands out its tokens
 // Bearer tokens only (no cookies), so any origin may call these: browser-based MCP clients need CORS.
@@ -111,6 +133,49 @@ app.delete('/api/tokens/:id', revokeGrant);
 // Brute-force limits, secret-strength checks and the trusted-device cookie live in auth.ts.
 app.post('/api/auth/login', passwordLogin);
 
+/**
+ * Change the dashboard password from inside the panel (self-hosted only).
+ * The ADMIN_PASSWORD Worker Secret cannot be rewritten by the Worker, so the new
+ * password is stored as a SESSION_SECRET-peppered HMAC-SHA256 hash in D1 (see
+ * crypto.ts for why a slow KDF cannot run on Workers Free) and takes over from the Secret;
+ * the password saved in a local password file is only the initial one and stops
+ * working after this. Bumping the password version invalidates every existing
+ * session, including the one making this call, so the caller must sign in again.
+ */
+app.post('/api/auth/change-password', async (c) => {
+  if (isHosted(c.env)) return c.json({ error: 'Password change is only available in self-hosted mode.' }, 400);
+  const user = await currentUser(c);
+  if (!user || !user.admin) return c.json({ error: 'unauthorized' }, 401);
+  if (!isSessionSecretStrong(c.env)) {
+    return c.json({ error: 'SESSION_SECRET must be at least 32 characters long (see README).' }, 500);
+  }
+  const body = await c.req
+    .json<{ currentPassword?: string; newPassword?: string; confirmPassword?: string }>()
+    .catch(() => ({}) as { currentPassword?: string; newPassword?: string; confirmPassword?: string });
+  const { currentPassword, newPassword, confirmPassword } = body;
+  if (!currentPassword || !newPassword) return c.json({ error: 'Current and new passwords are required.' }, 400);
+  if (newPassword.length < MIN_PASSWORD_LENGTH) return c.json({ error: `New password must be at least ${MIN_PASSWORD_LENGTH} characters.` }, 400);
+  if (confirmPassword !== undefined && confirmPassword !== newPassword) return c.json({ error: 'New passwords do not match.' }, 400);
+  // Same brute-force protection as login: record the attempt first, lock the IP out
+  // past MAX_FAILURES, and slow wrong guesses down, so a stolen session cannot be
+  // used to guess the current password at full speed.
+  // Counted per /64 like login, so rotating IPv6 addresses doesn't buy more guesses.
+  const ip = ipBucket(c.req.header('cf-connecting-ip') ?? 'unknown');
+  if ((await recordAuthAttempt(c.env.DB, ip)) > MAX_FAILURES) {
+    return c.json({ error: 'Too many wrong attempts. Try again in 15 minutes.' }, 429);
+  }
+  if (!(await verifyAdminPassword(c.env, currentPassword))) {
+    await new Promise((r) => setTimeout(r, 500));
+    return c.json({ error: 'Current password is incorrect.' }, 401);
+  }
+  if (await passwordsMatch(newPassword, currentPassword)) return c.json({ error: 'New password must be different from the current password.' }, 400);
+  if (!c.env.SESSION_SECRET) return c.json({ error: 'Set SESSION_SECRET (see README).' }, 500);
+  await setAdminPassword(c.env.DB, newPassword, c.env.SESSION_SECRET);
+  await clearAuthFailures(c.env.DB, ip);
+  clearSession(c);
+  return c.json({ ok: true });
+});
+
 app.get('/api/auth/google', googleStart);
 app.get('/api/auth/google/callback', googleCallback);
 
@@ -122,8 +187,23 @@ app.post('/api/auth/logout', (c) => {
 app.get('/api/auth/me', async (c) => {
   const user = await currentUser(c);
   if (user) c.executionCtx.waitUntil(rememberOwnerDevice(c, user).catch(() => {}));
-  return c.json({ loggedIn: !!user, hosted: isHosted(c.env), user });
+  // The name chosen on the account page, kept apart from the Google name; read here only, not on every request.
+  const named = user && { ...user, displayName: await displayName(c.env.DB, user.id) };
+  return c.json({ loggedIn: !!user, hosted: isHosted(c.env), user: named });
 });
+
+// The account page: the name the dashboard addresses the owner by. null or "" clears it.
+app.put('/api/account/profile', requireUser, async (c) => {
+  const body = await c.req.json<{ name?: unknown }>().catch(() => null);
+  const name = cleanName(body?.name);
+  if (name === undefined) return c.json({ error: `Give a name of at most ${NAME_MAX} characters` }, 400);
+  await setDisplayName(c.env.DB, c.get('user').id, name);
+  return c.json({ name });
+});
+
+// ---------- public dashboards (read-only, no login; see share.ts)
+
+app.route('/api/share', shareRoutes);
 
 // ---------- billing (hosted mode)
 
@@ -167,13 +247,19 @@ function validTimezone(tz: string) {
 }
 
 const mask = (secret: string | null | undefined) => (secret ? '••••••••' : null);
-const publicSite = (s: Site) => ({ ...s, dodo_webhook_secret: mask(s.dodo_webhook_secret), stripe_webhook_secret: mask(s.stripe_webhook_secret) });
+const publicSite = (s: Site) => ({
+  ...s,
+  dodo_webhook_secret: mask(s.dodo_webhook_secret),
+  stripe_webhook_secret: mask(s.stripe_webhook_secret),
+  polar_webhook_secret: mask(s.polar_webhook_secret),
+  razorpay_webhook_secret: mask(s.razorpay_webhook_secret),
+});
 
 app.get('/api/sites', async (c) => {
   const now = Date.now();
   const access = siteAccessSql(c.env, c.get('user'));
   const [sites, stats] = await c.env.DB.batch([
-    c.env.DB.prepare(`SELECT s.* FROM sites s WHERE ${access.sql} ORDER BY s.created_at`).bind(...access.params),
+    c.env.DB.prepare(`SELECT s.* FROM sites s WHERE ${access.sql} ORDER BY ${SITE_ORDER}`).bind(...access.params),
     c.env.DB.prepare(
       `SELECT site_id, COUNT(DISTINCT visitor_id) AS visitors,
               COUNT(DISTINCT CASE WHEN last_seen_at > ? THEN visitor_id END) AS online
@@ -190,12 +276,35 @@ app.get('/api/sites', async (c) => {
   );
 });
 
+// The order of the websites, as arranged on the all-websites page: one small write per site, only when saved.
+app.use('/api/sites-order', requireUser);
+app.put('/api/sites-order', async (c) => {
+  const b = await c.req.json<{ ids?: unknown }>().catch(() => ({}) as { ids?: unknown });
+  const ids = Array.isArray(b.ids) ? b.ids.filter((x): x is string => typeof x === 'string').slice(0, 500) : [];
+  if (!ids.length) return c.json({ error: 'Send the site ids in order' }, 400);
+  const access = siteAccessSql(c.env, c.get('user'));
+  await c.env.DB.batch(
+    ids.map((id, i) => c.env.DB.prepare(`UPDATE sites AS s SET position = ? WHERE s.id = ? AND ${access.sql}`).bind(i, id, ...access.params)),
+  );
+  return c.json({ ok: true });
+});
+
 // Every site's totals and sparkline for the all-websites view.
 app.use('/api/sites-overview', requireUser);
 app.get('/api/sites-overview', async (c) => {
   const access = siteAccessSql(c.env, c.get('user'));
   const rows = await c.env.DB.prepare(`SELECT s.id FROM sites s WHERE ${access.sql}`).bind(...access.params).all<{ id: string }>();
-  return c.json(await sparklines(c.env.DB, rows.results.map((r) => r.id), c.req.query('period') ?? '30d'));
+  // prev=0: the page's automatic refresh, which keeps the previous-period change it already shows.
+  return c.json(await sparklines(c.env.DB, rows.results.map((r) => r.id), c.req.query('period') ?? '30d', Date.now(), c.req.query('prev') !== '0'));
+});
+
+// Today's rate between two currencies, so the all-websites view can add revenue from sites in different currencies.
+app.use('/api/fx', requireUser);
+app.get('/api/fx', async (c) => {
+  const from = (c.req.query('from') ?? '').toUpperCase();
+  const to = (c.req.query('to') ?? '').toUpperCase();
+  if (!/^[A-Z]{3}$/.test(from) || !/^[A-Z]{3}$/.test(to)) return c.json({ error: 'Give from and to as currency codes' }, 400);
+  return c.json({ rate: await getRate(c.env.DB, from, to, Date.now()) });
 });
 
 app.post('/api/sites', async (c) => {
@@ -247,12 +356,36 @@ app.patch('/api/sites/:id', async (c) => {
   if (typeof b.stripe_webhook_secret === 'string' && !b.stripe_webhook_secret.includes('•')) {
     next.stripe_webhook_secret = b.stripe_webhook_secret.trim() || null;
   }
+  if (typeof b.polar_webhook_secret === 'string' && !b.polar_webhook_secret.includes('•')) {
+    const secret = b.polar_webhook_secret.trim();
+    if (secret.length > 256 || /\s/.test(secret)) return c.json({ error: 'Enter a valid Polar webhook signing secret' }, 400);
+    next.polar_webhook_secret = secret || null;
+  }
+  if (typeof b.polar_product_ids === 'string') {
+    const ids = b.polar_product_ids.split(/[\s,]+/).filter(Boolean).map(polarId);
+    if (ids.some((id) => !id)) return c.json({ error: 'Enter Polar product IDs as UUIDs, separated by commas or spaces' }, 400);
+    next.polar_product_ids = [...new Set(ids)].join(',') || null;
+  }
+  if (typeof b.razorpay_webhook_secret === 'string' && !b.razorpay_webhook_secret.includes('•')) {
+    const secret = b.razorpay_webhook_secret.trim();
+    if (secret.length > 256 || /\s/.test(secret)) return c.json({ error: 'Enter a valid Razorpay webhook secret' }, 400);
+    next.razorpay_webhook_secret = secret || null;
+  }
+  if (typeof b.razorpay_filter_ids === 'string') {
+    const ids = b.razorpay_filter_ids.split(/[\s,]+/).filter(Boolean);
+    if (ids.some((id) => !/^(plink|plan)_\w{4,64}$/.test(id))) {
+      return c.json({ error: 'Enter Razorpay payment link (plink_…) or plan (plan_…) IDs, separated by commas or spaces' }, 400);
+    }
+    next.razorpay_filter_ids = [...new Set(ids)].join(',') || null;
+  }
   if (typeof b.dodo_product_ids === 'string') {
     const ids = b.dodo_product_ids.split(/[\s,]+/).filter((x) => /^pdt_[\w-]+$/.test(x));
     next.dodo_product_ids = ids.join(',') || null;
   }
   await c.env.DB.prepare(
-    'UPDATE sites SET name = ?, domain = ?, timezone = ?, currency = ?, dodo_webhook_secret = ?, dodo_product_ids = ?, stripe_webhook_secret = ? WHERE id = ?',
+    `UPDATE sites SET name = ?, domain = ?, timezone = ?, currency = ?, dodo_webhook_secret = ?,
+     dodo_product_ids = ?, stripe_webhook_secret = ?, polar_webhook_secret = ?, polar_product_ids = ?,
+     razorpay_webhook_secret = ?, razorpay_filter_ids = ? WHERE id = ?`,
   )
     .bind(
       next.name,
@@ -262,6 +395,10 @@ app.patch('/api/sites/:id', async (c) => {
       next.dodo_webhook_secret,
       next.dodo_product_ids ?? null,
       next.stripe_webhook_secret ?? null,
+      next.polar_webhook_secret ?? null,
+      next.polar_product_ids ?? null,
+      next.razorpay_webhook_secret ?? null,
+      next.razorpay_filter_ids ?? null,
       site.id,
     )
     .run();
@@ -279,11 +416,20 @@ app.post('/api/sites/:id/rotate-key', async (c) => {
   return c.json({ api_key: key });
 });
 
+// Turn the public dashboard link on or off. Off forgets the token, so a link shared earlier stops working for good.
+app.post('/api/sites/:id/share', async (c) => {
+  const b = await c.req.json<{ enabled?: boolean }>().catch(() => ({}) as { enabled?: boolean });
+  const site = c.get('site');
+  const token = b.enabled ? (site.share_token ?? newShareToken()) : null;
+  await c.env.DB.prepare('UPDATE sites SET share_token = ? WHERE id = ?').bind(token, site.id).run();
+  return c.json({ share_token: token });
+});
+
 app.delete('/api/sites/:id', async (c) => {
   const id = c.get('site').id;
   await c.env.DB.batch(
     // Everything stored for the site, including crawler requests and payment routing records.
-    ['events', 'sessions', 'visitors', 'payments', 'funnels', 'payment_claims', 'pending_payments', 'dodo_products', 'bot_requests', 'bot_slots', 'bot_page_slots'].map((t) =>
+    ['events', 'sessions', 'visitors', 'payments', 'funnels', 'payment_claims', 'pending_payments', 'dodo_products', 'bot_requests', 'bot_slots', 'bot_page_slots', 'bot_hits', 'chart_notes', 'push_outbox'].map((t) =>
       c.env.DB.prepare(`DELETE FROM ${t} WHERE site_id = ?`).bind(id),
     ).concat(c.env.DB.prepare('DELETE FROM sites WHERE id = ?').bind(id)),
   );
@@ -307,13 +453,18 @@ app.get('/api/sites/:id/setup', async (c) => {
   return c.json({
     firstVisit: (first.results[0] as { t: number } | undefined)?.t ?? null,
     lastGoal: g ? { name: g.name, at: g.t } : null,
-    payments: !!(site.dodo_webhook_secret || site.stripe_webhook_secret || pay.results.length),
+    payments: !!(site.dodo_webhook_secret || site.stripe_webhook_secret || site.polar_webhook_secret || site.razorpay_webhook_secret || pay.results.length),
     crawlers: (crawl.results[0] as { t: number } | undefined)?.t ?? null,
   });
 });
 
+// ---------- push notifications (the signed-in owner's devices)
+
+app.route('/api/push', pushRoutes);
+
 // Import historical data (DataFast / Plausible)
 app.post('/api/sites/:id/import/datafast', handleImportBatch);
+app.post('/api/sites/:id/import/polar', handlePolarImport);
 app.delete('/api/sites/:id/import/datafast', handleClearDatafastImport);
 
 // ---------- stats
@@ -323,7 +474,7 @@ app.get('/api/sites/:id/overview', async (c) => {
   await convertForeignPayments(c.env.DB, c.get('site')).catch(() => 0);
   // Sites sending payments through the API have no webhook secret, so tell the dashboard they're set up.
   const [data, any] = await Promise.all([
-    overview(makeCtx(c)),
+    overview(makeCtx(c), { compare: c.req.query('compare') === '1' }),
     c.env.DB.prepare('SELECT 1 FROM payments WHERE site_id = ? LIMIT 1').bind(c.get('site').id).first(),
   ]);
   return c.json({ ...data, hasPayments: !!any });
@@ -390,6 +541,40 @@ app.get('/api/sites/:id/visitors/:vid', async (c) =>
   c.json(await visitorProfile(c.env.DB, c.get('site'), c.req.param('vid'))),
 );
 
+// Notes pinned to the overview chart. They come back with the overview, so only writes live here.
+app.post('/api/sites/:id/notes', async (c) => {
+  const b = await c.req
+    .json<{ date?: string; time?: string; text?: string; icon?: string | null; url?: string | null }>()
+    .catch(() => ({}) as { date?: string; time?: string; text?: string; icon?: string | null; url?: string | null });
+  const site = c.get('site');
+  const text = typeof b.text === 'string' ? b.text.trim().slice(0, 280) : '';
+  const day = typeof b.date === 'string' ? parseDay(b.date, site.timezone) : null;
+  if (!text || day === null) return c.json({ error: 'A note needs a date and some text' }, 400);
+  const t = typeof b.time === 'string' ? /^([01]\d|2[0-3]):([0-5]\d)$/.exec(b.time) : null;
+  const ts = day + (t ? (+t[1] * 60 + +t[2]) * 60_000 : 0);
+  const icon = typeof b.icon === 'string' && Object.hasOwn(NOTE_ICONS, b.icon) ? b.icon : null;
+  let url: string | null = null;
+  if (typeof b.url === 'string' && b.url.trim()) {
+    try {
+      const u = new URL(b.url.trim());
+      if (u.protocol === 'https:' || u.protocol === 'http:') url = u.toString().slice(0, 500);
+    } catch {}
+    if (!url) return c.json({ error: 'The link must be a full http(s) URL' }, 400);
+  }
+  const count = await c.env.DB.prepare('SELECT COUNT(*) AS n FROM chart_notes WHERE site_id = ?').bind(site.id).first<{ n: number }>();
+  if ((count?.n ?? 0) >= 2000) return c.json({ error: 'This site already has 2000 notes. Delete some first.' }, 400);
+  const id = randomId(8);
+  await c.env.DB.prepare('INSERT INTO chart_notes (id, site_id, ts, text, icon, url, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .bind(id, site.id, ts, text, icon, url, Date.now())
+    .run();
+  return c.json({ id, ts, text, icon, url });
+});
+
+app.delete('/api/sites/:id/notes/:nid', async (c) => {
+  await c.env.DB.prepare('DELETE FROM chart_notes WHERE id = ? AND site_id = ?').bind(c.req.param('nid'), c.get('site').id).run();
+  return c.json({ ok: true });
+});
+
 app.get('/api/sites/:id/funnels', async (c) => {
   const res = await c.env.DB.prepare('SELECT * FROM funnels WHERE site_id = ? ORDER BY created_at').bind(c.get('site').id).all();
   return c.json(res.results.map((f: any) => ({ ...f, steps: JSON.parse(f.steps) })));
@@ -426,7 +611,7 @@ app.all('/api/*', (c) => c.json({ error: 'not found' }, 404));
 
 // Static files are served before the Worker runs. What reaches here is a client-side route, or a page that doesn't exist.
 const PUBLIC_PAGES = /^\/(terms|privacy|refund)\/?$/;
-const APP_PAGES = /^\/(billing(\/.*)?|site\/[\w-]+(\/settings)?\/?)$/;
+const APP_PAGES = /^\/(account\/?|billing(\/.*)?|site\/[\w-]+(\/settings)?\/?|share\/[a-z0-9]+\/?)$/;
 
 app.all('*', async (c) => {
   const path = new URL(c.req.url).pathname;
@@ -437,6 +622,17 @@ app.all('*', async (c) => {
   const status = PUBLIC_PAGES.test(path) || APP_PAGES.test(path) ? 200 : 404;
   return new Response(index.body, { status, headers });
 });
+
+// Unexpected failures answer in JSON so the dashboard can say what went wrong. The common one on the
+// free plan is D1's daily row-read limit: every query fails until it resets at midnight UTC.
+app.onError((err, c) => {
+  console.error(err);
+  if (/daily row (read|write) limit/i.test(err.message)) {
+    return c.json({ error: "The database hit Cloudflare's free daily limit. It resets at 00:00 UTC, or upgrade to Workers Paid." }, 503);
+  }
+  return c.json({ error: 'Something went wrong. Try again in a moment.' }, 500);
+});
+
 
 export { app };
 

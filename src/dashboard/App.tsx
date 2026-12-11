@@ -1,11 +1,12 @@
 import { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { api, type Me } from './lib/api';
 import { Billing } from './pages/Billing';
-import { Dashboard } from './pages/Dashboard';
+import { Dashboard, SharedDashboard } from './pages/Dashboard';
 import { Landing } from './pages/Landing';
 import { Legal } from './pages/Legal';
 import { Login } from './pages/Login';
 import { Settings } from './pages/Settings';
+import { Account } from './pages/Account';
 import { useTheme } from './lib/theme';
 import { Sites } from './pages/Sites';
 
@@ -36,7 +37,8 @@ const LEGAL_META = {
   refund: { title: 'Refund Policy | Minilytics', description: 'How refunds work for Minilytics, including the 14-day money-back guarantee.' },
 };
 const LEGAL = /^\/(terms|privacy|refund)\/?$/;
-const APP_PAGE = /^\/(billing(\/.*)?|site\/[\w-]+(\/settings)?\/?)$/;
+const APP_PAGE = /^\/(account\/?|billing(\/.*)?|site\/[\w-]+(\/settings)?\/?)$/;
+const SHARE_PAGE = /^\/share\/([a-z0-9]+)\/?$/;
 
 function setTag(selector: string, create: () => HTMLElement, attr: string, value: string) {
   let el = document.head.querySelector<HTMLElement>(selector);
@@ -86,11 +88,18 @@ export function App() {
   usePageMeta(path);
   const theme = useTheme();
   // The public homepage and legal pages stay light; only the app follows the theme.
-  const dark = theme === 'dark' && !!me && !LEGAL.test(path) && !(me.hosted && !me.loggedIn);
+  const share = SHARE_PAGE.exec(path);
+  const dark = theme === 'dark' && !!me && !LEGAL.test(path) && (!!share || !(me.hosted && !me.loggedIn));
+  const known = !!me;
   useEffect(() => {
+    // Until we know who is signed in, keep what index.html painted, so a reload doesn't flash light then dark.
+    if (!known) return;
     document.documentElement.classList.toggle('dark', dark);
-    setTag('meta[name="theme-color"]', meta('theme-color'), 'content', dark ? '#11100f' : '#f8f6f3');
-  }, [dark]);
+    try {
+      localStorage.setItem('ml_dark', dark ? '1' : '0'); // read by index.html on the next load
+    } catch {}
+    setTag('meta[name="theme-color"]', meta('theme-color'), 'content', dark ? '#09090b' : '#ffffff');
+  }, [dark, known]);
 
   const refresh = useCallback(async () => {
     const r = await api<Me>('/api/auth/me').catch(() => ({ loggedIn: false, hosted: false, user: null }) as Me);
@@ -125,6 +134,9 @@ export function App() {
   const legal = LEGAL.exec(path);
   if (legal) return <Legal page={legal[1] as 'terms' | 'privacy' | 'refund'} />;
 
+  // Public dashboards open for anyone, signed in or not.
+  if (share) return <SharedDashboard token={share[1]} />;
+
   if (path !== '/' && !APP_PAGE.test(path)) return <NotFound />;
 
   let page;
@@ -135,6 +147,8 @@ export function App() {
     page = <Billing />;
   } else if (path.startsWith('/billing')) {
     page = <Billing />;
+  } else if (/^\/account\/?$/.test(path)) {
+    page = <Account />;
   } else {
     const settings = /^\/site\/([\w-]+)\/settings\/?$/.exec(path);
     const site = /^\/site\/([\w-]+)\/?$/.exec(path);

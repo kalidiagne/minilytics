@@ -2,13 +2,18 @@ import { useMemo, useState, type ReactNode } from 'react';
 import { useSort } from '../lib/sort';
 import { ExportMenu } from './ExportMenu';
 import { SortTh } from './SortTh';
+import { RowsSkeleton } from './Skeleton';
 import { usePref } from '../lib/prefs';
 import { qs, type BreakdownRow } from '../lib/api';
 import { useDash } from '../lib/context';
 import { countryName, fmtDuration, fmtNumber, fmtPct } from '../lib/format';
 import { useApi } from '../lib/useApi';
 import { BrowserIcon, ChannelIcon, DeviceIcon, Favicon, Flag, OSIcon, SourceIcon } from './Icons';
+import { Glyph } from './Glyph';
 import { Modal } from './Modal';
+
+// On a phone, focusing the search would pull up the keyboard over the list the modal just opened.
+const TOUCH = typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches;
 
 export interface TabDef {
   label: string;
@@ -152,25 +157,31 @@ function Bars({ rows, dim, tab, sort, limit, onPick }: { rows: BreakdownRow[]; d
   const hasRevenue = rows.some((r) => r.revenue > 0);
 
   return (
-    <div className="space-y-1">
+    <div className="space-y-1.5">
       {shown.map((r, i) => {
         const vw = (r.visitors / maxV) * (hasRevenue ? 62 : 100);
         const rw = hasRevenue ? (Math.max(0, r.revenue) / maxR) * 38 : 0;
         return (
           <div
             key={`${r.label}-${i}`}
-            className={`group relative flex h-9 items-center rounded-lg transition-colors ${tab.filter ? 'cursor-pointer' : ''}`}
+            className={`group relative flex h-10 items-center rounded-xl transition-colors hover:bg-zinc-100/60 ${tab.filter ? 'cursor-pointer' : ''}`}
             onClick={() => onPick?.(r)}
           >
-            <div className="absolute inset-0 flex">
-              <div className="rounded-l-lg bg-indigo-50/70 transition-all group-hover:bg-indigo-100/70" style={{ width: `${vw}%`, minWidth: r.visitors ? 4 : 0 }} />
-              {rw > 0 && <div className="rounded-r-lg bg-emerald-50 transition-all group-hover:bg-emerald-100/70" style={{ width: `${rw}%` }} />}
+            {/* The bar grows from the left on first show, one row after the other. */}
+            <div className="ml-bar-grow absolute inset-0 flex" style={{ animationDelay: `${i * 35}ms` }}>
+              <div className="rounded-l-xl bg-indigo-50/70 transition-all group-hover:bg-indigo-100/70" style={{ width: `${vw}%`, minWidth: r.visitors ? 4 : 0 }} />
+              {rw > 0 && <div className="rounded-r-xl bg-emerald-50 transition-all group-hover:bg-emerald-100/70" style={{ width: `${rw}%` }} />}
             </div>
-            <div className="absolute inset-0 hidden rounded-lg ring-1 ring-zinc-300/80 group-hover:block" />
-            <div className="relative flex min-w-0 flex-1 items-center gap-2.5 px-3 text-xs font-medium text-zinc-800">{renderLabel(dim, r)}</div>
-            <div className="relative flex shrink-0 items-center gap-3 pr-3 text-xs font-semibold text-zinc-900">
+            <div className="relative flex min-w-0 flex-1 items-center gap-2.5 px-3 text-[0.8125rem] font-medium text-zinc-800">{renderLabel(dim, r)}</div>
+            <div className="relative flex shrink-0 items-center gap-3 pr-3 text-[0.8125rem] font-semibold tabular-nums text-zinc-900">
               {r.revenue !== 0 && <span className="hidden text-xs font-medium text-emerald-600 group-hover:inline">{money(r.revenue)}</span>}
               {sort === 'revenue' ? money(r.revenue, true) : fmtNumber(r.visitors)}
+              {tab.filter && (
+                // Slides in on hover: the row filters the dashboard when clicked.
+                <span className="-ml-3 flex w-0 shrink-0 justify-end overflow-hidden text-zinc-400 opacity-0 transition-all duration-200 group-hover:ml-0 group-hover:w-3.5 group-hover:opacity-100" aria-hidden>
+                  <Glyph name="arrowRight" size={14} className="shrink-0" />
+                </span>
+              )}
             </div>
             <div className="pointer-events-none absolute left-1/2 top-full z-30 mt-1 hidden w-60 -translate-x-1/2 rounded-xl bg-ink px-3 py-2 text-xs text-paper shadow-lg group-hover:block">
               <div className="mb-1 truncate font-medium">{r.label ?? '(none)'}</div>
@@ -193,14 +204,14 @@ function Bars({ rows, dim, tab, sort, limit, onPick }: { rows: BreakdownRow[]; d
 }
 
 export function Panel({ tabs }: { tabs: TabDef[] }) {
-  const { site, q, reloadKey, addFilter, money } = useDash();
+  const { site, base, shared, q, reloadKey, addFilter, money } = useDash();
   const [saved, setActive] = usePref(`ml_tab_${tabs[0].dim}`, tabs[0].dim);
   const active = tabs.some((t) => t.dim === saved) ? saved : tabs[0].dim;
   const [sort, setSort] = usePref<'visitors' | 'revenue'>(`ml_sort_${tabs[0].dim}`, 'visitors');
   const [details, setDetails] = useState(false);
   const [search, setSearch] = useState('');
   const tab = tabs.find((t) => t.dim === active)!;
-  const { data, loading, error } = useApi<BreakdownRow[]>(`/api/sites/${site.id}/breakdown?${qs(q, { dim: active })}`, reloadKey);
+  const { data, loading, error } = useApi<BreakdownRow[]>(`${base}/breakdown?${qs(q, { dim: active })}`, reloadKey);
 
   const pick = (r: BreakdownRow) => {
     if (!tab.filter) return;
@@ -232,8 +243,9 @@ export function Panel({ tabs }: { tabs: TabDef[] }) {
           </button>
         )}
       </div>
-      <div className={`flex-1 ${loading && !data ? 'animate-pulse' : ''}`}>
+      <div className={`flex-1 transition-opacity duration-300 ${loading && data ? 'opacity-50' : ''}`}>
         {error && <p className="p-3 text-xs text-red-600">{error}</p>}
+        {!data && !error && <RowsSkeleton rows={7} />}
         {data && data.length === 0 && <p className="p-6 text-center text-xs text-zinc-400">{tab.empty ?? 'No data for this period'}</p>}
         {data && <Bars rows={data} dim={active} tab={tab} sort={NO_REVENUE_SORT.has(active) ? 'visitors' : sort} limit={10} onPick={pick} />}
       </div>
@@ -243,14 +255,14 @@ export function Panel({ tabs }: { tabs: TabDef[] }) {
         </button>
       )}
       {data && data.length > 10 && (
-        <button className="mx-auto mt-3 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400 hover:text-zinc-800 transition-colors" onClick={() => setDetails(true)}>
+        <button className="mx-auto mt-4 flex items-center gap-1.5 text-[0.6875rem] font-semibold uppercase tracking-wider text-zinc-400 hover:text-zinc-800 transition-colors" onClick={() => setDetails(true)}>
           Show all ({data.length}) →
         </button>
       )}
       <Modal open={details} onClose={() => setDetails(false)} title={tab.label} width="max-w-3xl">
         <div className="mb-4 flex items-center gap-2">
-          <input className="input" placeholder="Search…" value={search} onChange={(e) => setSearch(e.target.value)} autoFocus />
-          <ExportMenu siteId={site.id} q={q} items={[{ label: tab.label, params: { kind: 'breakdown', dim: active } }]} className="shrink-0" />
+          <input className="input" placeholder="Search…" value={search} onChange={(e) => setSearch(e.target.value)} autoFocus={!TOUCH} />
+          {!shared && <ExportMenu siteId={site.id} q={q} items={[{ label: tab.label, params: { kind: 'breakdown', dim: active } }]} className="shrink-0" />}
         </div>
         <DetailsTable rows={filtered} dim={active} tab={tab} money={money} onPick={pick} />
       </Modal>
