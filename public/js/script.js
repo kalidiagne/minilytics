@@ -238,7 +238,9 @@
   }
   var CLICKABLE = 'button, a[href], [role="button"], [role="link"], [role="tab"], [role="menuitem"], input[type="submit"], input[type="button"], summary, [onclick], [data-ml-goal]';
   var clicks = [], raged = 0;
+  // A keypad where quick repeat taps are the point (three taps on "5" make three 5s) opts out with data-ml-repeat.
   function onRage(e) {
+    if (e.target.closest && e.target.closest('[data-ml-repeat],[data-ml-ignore]')) return;
     var now = Date.now();
     clicks.push({ t: now, x: e.clientX, y: e.clientY });
     while (clicks.length && now - clicks[0].t > 800) clicks.shift();
@@ -266,8 +268,17 @@
     press = p;
     setTimeout(function () { p.mo.disconnect(); if (press === p) press = null; }, 2000);
   }
+  // A click that only scrolls the page (a "back to the card" button, a skip link, an editor brought into view) or
+  // opens the print dialog changed nothing in the DOM, yet it worked.
+  var scrolledAt = 0, printedAt = 0;
+  w.addEventListener('scroll', function () { scrolledAt = Date.now(); }, { capture: true, passive: true });
+  w.addEventListener('beforeprint', function () { printedAt = Date.now(); });
+  // Tapping the option that is already chosen (a selected tab, radio, toggle or current item) doing nothing is right.
+  var CHOSEN = '[aria-pressed="true"],[aria-checked="true"],[aria-selected="true"],[aria-current]:not([aria-current="false"]),[data-checked],[data-selected]';
   var watching = [];
   function watchDead(el) {
+    if (el.matches && el.matches(CHOSEN)) return;
+    var at = Date.now();
     // One check per element at a time: a burst of clicks on a broken button is one dead click (and a rage click).
     if (!w.MutationObserver || watching.indexOf(el) >= 0 || capped('deadwatch', 50)) return;
     watching.push(el);
@@ -280,7 +291,7 @@
       mo.disconnect();
       watching.splice(watching.indexOf(el), 1);
       if (p && p.changed) changed = true;
-      if (changed || loc.href !== href || d.activeElement !== focus || d.visibilityState !== 'visible') return;
+      if (changed || loc.href !== href || d.activeElement !== focus || d.visibilityState !== 'visible' || scrolledAt >= at || printedAt >= at) return;
       if (!capped('dead', 10)) interaction('click', 'dead', labelOf(el), { s: selectorOf(el) });
     }, 1000);
   }
