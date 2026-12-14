@@ -213,7 +213,11 @@ The Terms, Privacy and Refund pages (`/terms`, `/privacy`, `/refund`) are plain-
 - **No cookies at all:** add `data-cookieless` (see [Cookieless mode](#cookieless-mode))
 - **Clicks, forms and errors:** add `data-track="clicks forms errors"` (any of the three). Time on each page, scroll depth
   and rage clicks are always on. Typed values are never sent (forms report the form and the last field's name only),
-  email addresses in button text are masked, and `data-ml-ignore` on an element keeps its clicks out. Each engaged-time
+  email addresses in button text are masked, and `data-ml-ignore` on an element keeps its clicks out. Put
+  `data-ml-repeat` on a keypad or stepper where quick repeat taps are the point, so they don't count as rage clicks.
+  A click counts as dead only if nothing changed: a click that scrolls the page or opens the print dialog worked, and
+  a tap on the option that is already chosen (`aria-pressed`, `aria-checked`, `aria-selected`, `aria-current`) isn't
+  a dead click. Each engaged-time
   ping writes two rows (the visit and the page view), and opted-in clicks add up to 30 events per page: keep an eye on
   D1's daily write allowance on the free plan
 
