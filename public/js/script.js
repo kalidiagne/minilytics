@@ -223,6 +223,11 @@
   var EMAIL = /[^\s@]+@[^\s@]+\.[^\s@]+/g;
   function labelOf(el) {
     var t = el.getAttribute('aria-label') || el.getAttribute('title') || (el.tagName === 'INPUT' ? el.value : el.textContent) || '';
+    // A drawn shape (an svg rect or path in an icon or a tile face) says nothing itself: name it by its nearest labelled parent.
+    if (!t.trim() && el.closest) {
+      var up = el.closest('[aria-label],[title]');
+      if (up && up !== el) t = up.getAttribute('aria-label') || up.getAttribute('title') || '';
+    }
     t = t.replace(EMAIL, '[email]').replace(/\s+/g, ' ').trim().slice(0, 64);
     return t || el.tagName.toLowerCase() + (el.id ? '#' + el.id : '');
   }
