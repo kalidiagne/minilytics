@@ -66,11 +66,12 @@ Built by [Surendra Pandar](https://x.com/surendra_pandar). Say hi, share what yo
 - **What they did**: pages (with time on page and scroll depth), entry pages, exit links (outbound clicks), button clicks and custom goals, funnels, and the most common **paths** through the site
 - **Time spent**: visits grouped by engaged time (0-10s … 10m+), clickable to see who stayed long
 - **Clicks, forms and errors** (opt-in): button clicks, rage clicks, clicks that did nothing, form starts / sends / drop-offs and JavaScript errors, each clickable down to the visitors and their timelines
-- **Sort and export**: every "Show all" table and the Users list sort by any column; CSV export of user paths, visitors, visits, every event, top paths and any breakdown (current period and filters, up to 250,000 rows)
+- **Sort and export**: every "Show all" table and the Users list sort by any column; CSV export of user paths, visitors, visits, every event (with its visit's channel, source, referrer, UTM tags, country, device and `?ref=`), top paths and any breakdown (current period and filters, up to 250,000 rows)
 - **Who paid**: a Journey list of every customer with their source, amount, time to convert, and a full visitor timeline (visit → pages → clicks → payment)
 - **Live globe** (press `M`): every visitor on your site right now, on a 3D globe or 2D map, with a live feed of page views, goals and payments, optional sounds, light/dark map and fullscreen. Map tiles from [OpenFreeMap](https://openfreemap.org), free with no API key
 - Anonymous visitors get friendly, stable names like "brown fox"
 - Click any row to filter the whole dashboard (for example "only visitors from the launch tweet")
+- **Hide customers**: leave out visits made after someone paid, on every device tied to them (same payment customer, email or `identify()` user id), so a few regulars don't drown new visitors' funnels; purchases in the period still count. `filters={"customer":"none"}` in the API and MCP, or `"paid"` for only those visits
 - **Import from DataFast / Plausible**: upload historical exports (.zip or .csv) from the web dashboard or CLI
 - Multiple websites, one login
 - **Ask your AI**: connect Claude, ChatGPT or Cursor over MCP and ask "which tweets made me money this month?" ([how](#use-it-from-ai-assistants-mcp))

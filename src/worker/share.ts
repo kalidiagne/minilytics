@@ -3,7 +3,7 @@ import type { AppEnv, Site } from './env';
 import { botStats } from './bots';
 import { convertForeignPayments } from './fx';
 import { keyedHash, randomId } from './lib/crypto';
-import { breakdown, funnel, makeCtx, overview, realtime } from './stats';
+import { breakdown, funnel, makeCtx, overview, parseFilters, realtime } from './stats';
 
 /**
  * Public, read-only dashboards: /share/<token> in the app, /api/share/<token>/* here.
@@ -22,6 +22,8 @@ shareRoutes.use('/:token/*', async (c, next) => {
     ? await c.env.DB.prepare('SELECT * FROM sites WHERE share_token = ?').bind(token).first<Site>()
     : null;
   if (!site) return c.json({ error: 'This link is not shared, or sharing was turned off.' }, 404);
+  // Hiding customers is fine; showing only them would show what one or two known buyers did.
+  if (parseFilters(c.req.query('filters')).customer === 'paid') return c.json({ error: 'not shared' }, 404);
   c.set('site', site);
   await next();
 });

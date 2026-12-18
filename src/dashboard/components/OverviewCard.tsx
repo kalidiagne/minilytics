@@ -69,7 +69,7 @@ export function OverviewCard({
   /** Notes were added or removed; reload the overview. */
   onChanged: () => void;
 }) {
-  const { money, site, openVisitor, shared } = useDash();
+  const { money, site, openVisitor, shared, q, addFilter, removeFilter } = useDash();
   const anim = useChartAnim();
   const [noteFor, setNoteFor] = useState<{ bucket: string | null } | null>(null);
   const points = data?.series.length ?? 0;
@@ -179,6 +179,17 @@ export function OverviewCard({
         {!shared && (
           <button className="btn py-1.5" onClick={() => setNoteFor({ bucket: null })} disabled={!data} title="Pin a note to a date on the chart">
             + Note
+          </button>
+        )}
+        {/* A regular customer's visits can fill every chart: hide them to read new visitors. Shown once payments exist. */}
+        {(paid || q.filters.customer) && (
+          <button
+            className={`btn py-1.5 ${q.filters.customer === 'none' ? 'border-indigo-300 bg-indigo-50 text-indigo-700' : ''}`}
+            onClick={() => (q.filters.customer === 'none' ? removeFilter('customer') : addFilter('customer', 'none'))}
+            aria-pressed={q.filters.customer === 'none'}
+            title="Leave out visits made after someone paid (on any of their devices). Purchases in this period still count."
+          >
+            Hide customers
           </button>
         )}
         <button
