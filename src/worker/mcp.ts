@@ -38,8 +38,13 @@ const FILTER_KEYS = [
 ];
 const FILTERS = {
   type: 'object',
-  description: 'Only count visits matching all of these. country is a 2-letter code; page/entry_page/exit_page are paths like /pricing; goal is a goal name.',
-  properties: Object.fromEntries(FILTER_KEYS.map((k) => [k, { type: 'string' }])),
+  description:
+    'Only count visits matching all of these. country is a 2-letter code; page/entry_page/exit_page are paths like /pricing; goal is a goal name. ' +
+    'customer "none" leaves out visits made after the visitor (on any of their devices) first paid, so new visitors\' funnels are not drowned by regular customers (a purchase in the period still counts); "paid" keeps only those visits.',
+  properties: {
+    ...Object.fromEntries(FILTER_KEYS.map((k) => [k, { type: 'string' }])),
+    customer: { type: 'string', enum: ['none', 'paid'] },
+  },
   additionalProperties: false,
 };
 const RANGE_PROPS = { period: PERIOD, from: { ...DATE, description: 'Start date for period=custom.' }, to: { ...DATE, description: 'End date (inclusive) for period=custom.' } };

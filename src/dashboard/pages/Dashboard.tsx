@@ -43,6 +43,12 @@ const FILTER_LABELS: Record<string, { label: string; dim: string }> = {
   duration: { label: 'Time spent', dim: 'duration' },
 };
 
+/** Tooltips for the customer filter chip, which reads as one phrase rather than "X is Y". */
+const CUSTOMER_HINT: Record<string, string> = {
+  none: "Leaves out visits made after someone paid (on any of their devices). Purchases in this period still count.",
+  paid: 'Only visits made after someone paid (on any of their devices).',
+};
+
 export function Dashboard({ siteId }: { siteId: string }) {
   const { data: sites } = useApi<Site[]>('/api/sites');
   const site = sites?.find((s) => s.id === siteId);
@@ -125,10 +131,13 @@ function DashboardView({ site, sites, base, shared = false }: { site: Site; site
   const addFilters = useCallback((more: Record<string, string>) => update({ filters: { ...q.filters, ...more } }), [q.filters, update]);
   // Starred goals, per site: shown first in Goals and named in the summary.
   const [pins, setPins] = usePref<string[]>(`ml_goal_pins_${siteId}`, []);
-  const removeFilter = (key: string) => {
-    const { [key]: _, ...rest } = q.filters;
-    update({ filters: rest });
-  };
+  const removeFilter = useCallback(
+    (key: string) => {
+      const { [key]: _, ...rest } = q.filters;
+      update({ filters: rest });
+    },
+    [q.filters, update],
+  );
 
   // A public link never opens visitor profiles: they're personal data.
   const openVisitor = useCallback(
@@ -150,9 +159,10 @@ function DashboardView({ site, sites, base, shared = false }: { site: Site; site
       money: (minor, compact) => fmtMoney(minor, site.currency, decimals, compact),
       addFilter,
       addFilters,
+      removeFilter,
       openVisitor,
     };
-  }, [site, base, shared, q, reloadKey, overview?.decimals, addFilter, addFilters, openVisitor]);
+  }, [site, base, shared, q, reloadKey, overview?.decimals, addFilter, addFilters, removeFilter, openVisitor]);
 
   return (
     <DashContext.Provider value={dash}>
@@ -191,8 +201,16 @@ function DashboardView({ site, sites, base, shared = false }: { site: Site; site
             <div className={`${stuck ? 'mt-2' : 'mt-4'} flex flex-wrap items-center gap-2`}>
               {Object.entries(q.filters).map(([k, v]) => (
                 <span key={k} className="flex items-center gap-2 rounded-xl border border-stone-200 bg-surface py-1 pl-3 pr-1 text-sm shadow-card">
-                  <span className="text-stone-500">{FILTER_LABELS[k]?.label ?? k} is</span>
-                  <span className="flex items-center gap-1.5 font-medium">{renderLabel(FILTER_LABELS[k]?.dim ?? k, { label: v || null })}</span>
+                  {k === 'customer' ? (
+                    <span className="font-medium" title={CUSTOMER_HINT[v]}>
+                      {v === 'paid' ? 'Only customers' : 'Customers hidden'}
+                    </span>
+                  ) : (
+                    <>
+                      <span className="text-stone-500">{FILTER_LABELS[k]?.label ?? k} is</span>
+                      <span className="flex items-center gap-1.5 font-medium">{renderLabel(FILTER_LABELS[k]?.dim ?? k, { label: v || null })}</span>
+                    </>
+                  )}
                   <button className="rounded-lg px-1.5 text-stone-400 hover:bg-stone-100 hover:text-ink" onClick={() => removeFilter(k)} aria-label="Remove filter">
                     ✕
                   </button>
