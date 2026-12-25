@@ -28,7 +28,17 @@ const SESSION_FILTERS = [
 /** Filters on what happened during the visit (an event of that type and name) rather than on the visit's own columns. */
 const EVENT_FILTERS = ['page', 'goal', 'click', 'form', 'error'] as const;
 
-export type Filters = Partial<Record<(typeof SESSION_FILTERS)[number] | (typeof EVENT_FILTERS)[number] | 'duration', string>>;
+/**
+ * Paying customers' visits: `paid` keeps only visits that started once the visitor had paid, `none` leaves those out
+ * (people who never paid, and buyers' visits up to and including the one they paid in). Use `none` to read new
+ * visitors' funnels without a regular customer's visits in every chart; a purchase made in the period still counts.
+ */
+export const CUSTOMER_FILTERS = ['none', 'paid'] as const;
+export type CustomerFilter = (typeof CUSTOMER_FILTERS)[number];
+
+export type Filters = Partial<Record<(typeof SESSION_FILTERS)[number] | (typeof EVENT_FILTERS)[number] | 'duration', string>> & {
+  customer?: CustomerFilter;
+};
 
 export function parseFilters(raw: string | undefined): Filters {
   if (!raw) return {};
@@ -38,14 +48,46 @@ export function parseFilters(raw: string | undefined): Filters {
     for (const k of [...SESSION_FILTERS, ...EVENT_FILTERS, 'duration'] as const) {
       if (typeof obj[k] === 'string') out[k] = obj[k].slice(0, 500);
     }
+    if ((CUSTOMER_FILTERS as readonly unknown[]).includes(obj.customer)) out.customer = obj.customer;
     return out;
   } catch {
     return {};
   }
 }
 
-/** SQL + params restricting sessions `s` by the dashboard filters (not by time). */
-export function filterSql(f: Filters): { sql: string; params: unknown[] } {
+/**
+ * Ids of the site's visits made by someone who had already paid: every visit that started at or after the first payment
+ * of the customer the visitor belongs to. A customer's visitor ids are all the ids that share a key with one of their
+ * payments: the visitor id on the payment, the same payment provider customer id (one Stripe customer buying from two
+ * devices) or email on another payment, or a visitor identify()'d with that email or with the paying visitor's email or
+ * user id. Not correlated with the outer query, so SQLite builds the list once per statement: it reads the site's
+ * payments, the identified visitors and the customers' own sessions (CROSS JOIN keeps the few customers as the outer
+ * loop, and the unary + keeps SQLite on the sessions_visitor index rather than reading every session since the first
+ * payment). Binds the site id CUSTOMER_SESSIONS_BINDS times.
+ */
+const CUSTOMER_SESSIONS = `SELECT cs.id FROM (
+    SELECT link.vid, MIN(first_paid.ts) AS since FROM (
+      SELECT 'v:' || visitor_id AS k, visitor_id AS vid FROM payments WHERE site_id = ? AND visitor_id IS NOT NULL
+      UNION SELECT 'c:' || customer_id, visitor_id FROM payments WHERE site_id = ? AND visitor_id IS NOT NULL AND customer_id IS NOT NULL
+      UNION SELECT 'e:' || email, visitor_id FROM payments WHERE site_id = ? AND visitor_id IS NOT NULL AND email IS NOT NULL
+      UNION SELECT 'e:' || email, id FROM visitors WHERE site_id = ? AND email IS NOT NULL
+      UNION SELECT 'u:' || user_id, id FROM visitors WHERE site_id = ? AND user_id IS NOT NULL
+    ) link JOIN (
+      SELECT 'v:' || visitor_id AS k, MIN(ts) AS ts FROM payments WHERE site_id = ? AND kind = 'payment' AND visitor_id IS NOT NULL GROUP BY visitor_id
+      UNION ALL SELECT 'c:' || customer_id, MIN(ts) FROM payments WHERE site_id = ? AND kind = 'payment' AND customer_id IS NOT NULL GROUP BY customer_id
+      UNION ALL SELECT 'e:' || email, MIN(ts) FROM payments WHERE site_id = ? AND kind = 'payment' AND email IS NOT NULL GROUP BY email
+      UNION ALL SELECT 'e:' || v.email, MIN(p.ts) FROM payments p JOIN visitors v ON v.site_id = p.site_id AND v.id = p.visitor_id
+        WHERE p.site_id = ? AND p.kind = 'payment' AND v.email IS NOT NULL GROUP BY v.email
+      UNION ALL SELECT 'u:' || v.user_id, MIN(p.ts) FROM payments p JOIN visitors v ON v.site_id = p.site_id AND v.id = p.visitor_id
+        WHERE p.site_id = ? AND p.kind = 'payment' AND v.user_id IS NOT NULL GROUP BY v.user_id
+    ) first_paid ON first_paid.k = link.k
+    GROUP BY link.vid
+  ) c CROSS JOIN sessions cs
+  WHERE cs.site_id = ? AND cs.visitor_id = c.vid AND +cs.started_at >= c.since`;
+const CUSTOMER_SESSIONS_BINDS = 11;
+
+/** SQL + params restricting sessions `s` of the site by the dashboard filters (not by time). */
+export function filterSql(f: Filters, siteId: string): { sql: string; params: unknown[] } {
   const parts: string[] = [];
   const params: unknown[] = [];
   for (const k of SESSION_FILTERS) {
@@ -68,6 +110,10 @@ export function filterSql(f: Filters): { sql: string; params: unknown[] } {
   if (f.duration) {
     parts.push(`${DURATION_BUCKET('s')} = ?`);
     params.push(f.duration);
+  }
+  if (f.customer) {
+    parts.push(`s.id ${f.customer === 'none' ? 'NOT ' : ''}IN (${CUSTOMER_SESSIONS})`);
+    params.push(...Array<string>(CUSTOMER_SESSIONS_BINDS).fill(siteId));
   }
   return { sql: parts.length ? ' AND ' + parts.join(' AND ') : '', params };
 }
@@ -118,7 +164,7 @@ export function ctxFor(
 }
 
 export function sessionsWhere(ctx: Ctx, from = ctx.range.from, to = ctx.range.to, bots = false) {
-  const f = filterSql(ctx.filters);
+  const f = filterSql(ctx.filters, ctx.site.id);
   return {
     sql: `s.site_id = ? AND s.started_at >= ? AND s.started_at < ? AND ${bots ? 'NOT ' : ''}${notBot()}${f.sql}`,
     params: [ctx.site.id, from, to, ...f.params],
@@ -130,7 +176,7 @@ function paymentsFrom(ctx: Ctx, from = ctx.range.from, to = ctx.range.to) {
   if (!hasFilters(ctx.filters)) {
     return { sql: `payments p WHERE p.site_id = ? AND p.ts >= ? AND p.ts < ?`, params: [ctx.site.id, from, to] };
   }
-  const f = filterSql(ctx.filters);
+  const f = filterSql(ctx.filters, ctx.site.id);
   return {
     sql: `payments p JOIN sessions s ON s.site_id = p.site_id AND s.id = p.session_id
           WHERE p.site_id = ? AND p.ts >= ? AND p.ts < ?${f.sql}`,
@@ -423,7 +469,7 @@ export async function breakdown(ctx: Ctx, dim: string, limit = 100): Promise<Bre
   }
 
   if (dim === 'page') {
-    const f = filterSql(ctx.filters);
+    const f = filterSql(ctx.filters, ctx.site.id);
     const params = [ctx.site.id, ctx.range.from, ctx.range.to, ...f.params];
     const base = `FROM events e ${EVENT_SESSION} WHERE e.site_id = ? AND e.type = 'pageview' AND e.ts >= ? AND e.ts < ? AND ${notBot()}${f.sql}`;
     const [v, pairs, paid] = await db.batch([
@@ -450,7 +496,7 @@ export async function breakdown(ctx: Ctx, dim: string, limit = 100): Promise<Bre
 
   // Interactions: which buttons get clicked (and which get rage or dead clicks), forms, JavaScript errors.
   if (dim === 'click' || dim === 'form' || dim === 'error') {
-    const f = filterSql(ctx.filters);
+    const f = filterSql(ctx.filters, ctx.site.id);
     const res = await db
       .prepare(
         `SELECT e.name AS label, json_extract(e.props, '$.k') AS kind, COUNT(DISTINCT e.visitor_id) AS visitors, COUNT(*) AS pageviews,
@@ -474,7 +520,7 @@ export async function breakdown(ctx: Ctx, dim: string, limit = 100): Promise<Bre
 
   if (dim === 'exit_link' || dim === 'goal') {
     const type = dim === 'goal' ? 'goal' : 'outbound';
-    const f = filterSql(ctx.filters);
+    const f = filterSql(ctx.filters, ctx.site.id);
     const params = [ctx.site.id, type, ctx.range.from, ctx.range.to, ...f.params];
     const base = `FROM events e ${EVENT_SESSION} WHERE e.site_id = ? AND e.type = ? AND e.ts >= ? AND e.ts < ? AND ${notBot()}${f.sql}`;
     // Goals also get the previous period of the same length, so the table can show the change.
@@ -523,7 +569,7 @@ function merge(visits: any[], revenue: any[]): BreakdownRow[] {
 /** Customers in the period, with where they came from (the "Journey" tab). */
 export async function customers(ctx: Ctx) {
   const { db, site, range } = ctx;
-  const f = filterSql(ctx.filters);
+  const f = filterSql(ctx.filters, ctx.site.id);
   const join = hasFilters(ctx.filters) ? 'JOIN' : 'LEFT JOIN';
   const res = await db
     .prepare(
@@ -654,7 +700,7 @@ export interface FunnelStep {
 /** Visitors who completed each step, in order, within the period. */
 export async function funnel(ctx: Ctx, steps: FunnelStep[]) {
   if (!steps.length) return [];
-  const f = filterSql(ctx.filters);
+  const f = filterSql(ctx.filters, ctx.site.id);
   const conds: string[] = [];
   const params: unknown[] = [];
   for (const st of steps) {

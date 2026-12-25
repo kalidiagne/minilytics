@@ -55,16 +55,21 @@ function sessionsPager(ctx: Ctx): Pager {
   };
 }
 
-/** Every recorded event (pageviews, goals, outbound links, clicks, forms, errors), oldest first. Walks (ts, id) so each page
- * continues the events_site_time index where the last one stopped instead of re-reading the period. */
+/** Where each event's visit came from, appended after the event's own columns so scripts reading the older layout still work. */
+export const EVENT_VISIT_COLS = ['channel', 'source', 'referrer', 'utm_source', 'utm_medium', 'utm_campaign', 'country', 'device', 'ref'] as const;
+
+/** Every recorded event (pageviews, goals, outbound links, clicks, forms, errors), oldest first, each with its visit's
+ * source. Walks (ts, id) so each page continues the events_site_time index where the last one stopped instead of
+ * re-reading the period. */
 function eventsPager(ctx: Ctx): Pager {
   let after: [number, number] | null = null;
   return async () => {
-    const f = filterSql(ctx.filters);
+    const f = filterSql(ctx.filters, ctx.site.id);
     const cursor = after ? ' AND (e.ts > ? OR (e.ts = ? AND e.id > ?))' : '';
     const res = await ctx.db
       .prepare(
-        `SELECT e.id, e.ts, e.session_id, e.visitor_id, e.type, e.name, e.path, e.engaged_ms, e.scroll, e.props
+        `SELECT e.id, e.ts, e.session_id, e.visitor_id, e.type, e.name, e.path, e.engaged_ms, e.scroll, e.props,
+                ${EVENT_VISIT_COLS.map((c) => 's.' + c).join(', ')}
          FROM events e JOIN sessions s ON s.site_id = e.site_id AND s.id = e.session_id
          WHERE e.site_id = ? AND e.ts >= ? AND e.ts < ?${cursor} AND ${notBot()}${f.sql}
          ORDER BY e.ts, e.id LIMIT ${PAGE}`,
@@ -74,8 +79,9 @@ function eventsPager(ctx: Ctx): Pager {
     const rows = res.results;
     if (rows.length) after = [rows[rows.length - 1].ts, rows[rows.length - 1].id];
     return {
-      header: ['time', 'session_id', 'visitor_id', 'type', 'name', 'path', 'engaged_s', 'scroll_pct', 'props'],
-      rows: rows.map((r) => [iso(r.ts), r.session_id, r.visitor_id, r.type, r.name, r.path, secs(r.engaged_ms), r.scroll, r.props]),
+      header: ['time', 'session_id', 'visitor_id', 'type', 'name', 'path', 'engaged_s', 'scroll_pct', 'props', ...EVENT_VISIT_COLS],
+      rows: rows.map((r) => [iso(r.ts), r.session_id, r.visitor_id, r.type, r.name, r.path, secs(r.engaged_ms), r.scroll, r.props,
+        ...EVENT_VISIT_COLS.map((c) => r[c])]),
       done: rows.length < PAGE,
     };
   };
